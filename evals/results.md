@@ -34,7 +34,7 @@
 
 | 项 | 结果 |
 |---|---|
-| 新 fixture | env-T 真机（vastbase@5432，vb_tool master acd4017a）窗口 2026-10-28 08:26:25~08:31:01（4.6min 混合负载）：`awr_dn_6001_20261028082625_20261028083101.html` + analyze_log 成对 + extract 三件套（digest 409 行/13 面板 75 点） |
+| 新 fixture | env-T 真机（vb_tool master acd4017a）窗口 2026-10-28 08:26:25~08:31:01（4.6min 混合负载）：`awr_dn_6001_20261028082625_20261028083101.html` + analyze_log 成对 + extract 三件套（digest 409 行/13 面板 75 点） |
 | v2.5.17 五新节样本 | **Bond（条件态：无 bond 设备）/ RX Missed（eth0 missed=0+每分钟明细）/ Conntrack（每分钟 count/limit/fill，5 行）/ TCP Sockets（全状态每分钟）/ Memory Fragmentation（分 zone 订单 Begin/End/Δ）全部有数据**——补上旧 fixture（10-21/10-26 产物）缺新节的空白 |
 | extract.py 补齐 | 新增 `summarize_os_new()`（五节入 digest"十、OS 附属证据"；TCP Sockets 取窗口峰值、Conntrack 取 count 走势+fill max、碎片取分 zone 表）；老 fixture 回归=优雅回退（恒写"(无…段)"行，非静默缺失） |
 | 老样本顺带刷新 | 10-21 fixture digest 原是旧版脚本产物（五联对齐/10ms 阈值陈旧口径），重跑后刷新到当前脚本口径 |

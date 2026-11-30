@@ -83,7 +83,7 @@ vb_probackup restore -B /tmp/vbdrill --instance <inst> -D /tmp/vbrestore -i <增
 ## 来源
 
 - 生产测试机全流程演练（2026-11-15）：两次失败全量（形态①）+ 成功全量
-  TOJR1N + PTRACK TOJR7F + 链恢复 + 15432 起库对账 + 三轮 --time 实验
+  TOJR1N + PTRACK TOJR7F + 链恢复 + 临时端口起库对账 + 三轮 --time 实验
   （间隙时刻/备份后时刻/补段救急）+ `Recovery can be done up to` 上限句式。
 - 联动：`backup-window-performance.md`（限速结论已按②修正同步）、
   `pitr-mechanism.md`（机制层）、`../troubleshooting/startup-failure.md`

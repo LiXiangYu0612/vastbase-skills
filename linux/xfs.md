@@ -51,7 +51,7 @@ Phase 3 reclaim:        di_mode=0 BMX 可能被覆盖                           
 4. 日志 EFI 解析（extent free intent 记录即将释放的 extent）
 5. 全盘碎片扫描（兜底）
 
-实测锚：①②+inode 扫描 156 真机验证（2026-09-30，真实 rm 目录恢复闭环）；**free-scan
+实测锚：①②+inode 扫描 真机验证（2026-09-30，真实 rm 目录恢复闭环）；**free-scan
 级从未真机实测（挂账）**；VastBase 页识别（40B 头/pd_lower≥40/version=6）见 skill
 `vastbase-parse-page-tuple`。
 
@@ -69,7 +69,7 @@ xfs_io -r -c 'fiemap' <datafile>        # 文件物理布局（BLOCK-RANGE=secto
 
 | 错误 | 为什么错 | 纠正 |
 |---|---|---|
-| btree 内部节点 ptr 偏移按 `numrecs*key_size` | 指针区固定在 `maxrecs*key_size` 之后（xfs_alloc_btree.h PTR_ADDR 宏） | 204 实测修复（2026-09-28） |
+| btree 内部节点 ptr 偏移按 `numrecs*key_size` | 指针区固定在 `maxrecs*key_size` 之后（xfs_alloc_btree.h PTR_ADDR 宏） | 真机实测修复（2026-09-28） |
 | leaf 里先跳 keys 再读 records | leaf 只有 records，internal 才有 keys+ptrs | rec 从 header 后直接开始 |
 | V5 btree header 按 48B 算 | CRC 版 56B（blkno/lsn/uuid/owner/crc 全在内） | 按 magic 分支 V4=16/V5=56 |
 | `fsbno * blocksize` 直接算偏移 | FSBNO 是 agblklog 位域编码 | `agno=fsbno>>agblklog; agbno=fsbno&mask` |
@@ -82,8 +82,8 @@ V4/V5（CRC）两代并存，判读先看 `sb_versionnum`/magic 分支；源码�
 
 ## 来源
 
-- vbdul 战役（2026-05~10）：XFS 恢复全链设计与真机验证（156 rm 目录闭环
-  2026-09-30、FSBNO 编码修复、btree ptr 偏移修复 204 实测、inode 三阶段语义
+- vbdul 战役（2026-05~10）：XFS 恢复全链设计与真机验证（真机 rm 目录闭环
+  2026-09-30、FSBNO 编码修复、btree ptr 偏移修复 真机实测、inode 三阶段语义
   2026-05-23 验证）；细节存 memory `xfs_*` 系列
 - skill `xfs-recovery`（结构体逐字段 + 恢复五级算法全量，源码行号引用）
 - 内核 fs/xfs/libxfs/xfs_format.h、xfs_alloc.c；xfsprogs db/freesp.c

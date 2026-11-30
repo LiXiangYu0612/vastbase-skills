@@ -78,19 +78,19 @@ Oracle 10g引入了**Null-Aware Anti-Join**优化:
 
 | VastBase版本 | NAAJ支持 | 配置参数 | 迁移策略 |
 |--------------|----------|----------|----------|
-| **3.0.9+** | **已实测确认（204 Build 9，2026-11-30）** | `rewrite_rule = 'naaj_optimizer'`（VastBase 定制位；openGauss 6.0.0 开源基线无此值，见下方修正说明） | 可启用；改写效果以 EXPLAIN 实测为准 |
+| **3.0.9+** | **已实测确认（Build 9 真机，2026-11-30）** | `rewrite_rule = 'naaj_optimizer'`（VastBase 定制位；openGauss 6.0.0 开源基线无此值，见下方修正说明） | 可启用；改写效果以 EXPLAIN 实测为准 |
 | **3.0.9-** | ❌ 不支持 | N/A | **必须手动改写** |
 
-> **修正说明（2026-11-30 源码对账）**:原文"3.0.9+ 支持,配置 `rewrite_rule='naaj_optimizer'`"与本机 openGauss 6.0.0 树不符:rewrite_rule 的合法取值枚举 `rewrite_options[]`(guc_sql.cpp:243)只有 none/lazyagg/magicset/partialpush/uniquecheck/disablerep/intargetlist/predpush/predpushnormal/predpushforce/disable_pullup_expr_sublink/enable_sublink_pullup_enhanced/remove_redundant_distinct_group_by,位定义在 `rewrite_param` 枚举(guc.h:398-412),默认值为 MAGIC_SET(guc_sql.cpp:3098);全树 grep 无任何 naaj/null-aware 反连接实现。本树对 NOT IN 的实际机制是:EXISTS/NOT EXISTS 经 `convert_EXISTS_sublink_to_join`(subselect.cpp:2212)转 JOIN_SEMI/JOIN_ANTI(subselect.cpp:2348);IN/NOT IN 经 `convert_ANY_sublink_to_join`(subselect.cpp:2098)且 under_not 时需通过 `convert_joinqual_to_antiqual` 才转 JOIN_ANTI(subselect.cpp:2183);OR 内 NOT IN 由 `convert_ORANY_to_join`(subselect.cpp:6173)处理,并以 IS NOT NULL NullTest 替换子链(subselect.cpp:6228),即子查询可能返回 NULL 时并不产生 NULL-aware 反连接。真机回填（2026-11-30，204 vb309 Build 9 实测）：`SHOW rewrite_rule` = magicset, enable_any_sublink_pullup_enhanced, pullup_empty_from_list_subquery, not_in_null_elimination, naaj_optimizer——**naaj_optimizer 为 VastBase 定制位，档案原文对 VastBase 成立**；开源 6.0.0 基线无此位亦无 NAAJ 实现，两侧行为不可互推，VastBase 侧改写效果以 EXPLAIN 实测为准。
+> **修正说明（2026-11-30 源码对账）**:原文"3.0.9+ 支持,配置 `rewrite_rule='naaj_optimizer'`"与本机 openGauss 6.0.0 树不符:rewrite_rule 的合法取值枚举 `rewrite_options[]`(guc_sql.cpp:243)只有 none/lazyagg/magicset/partialpush/uniquecheck/disablerep/intargetlist/predpush/predpushnormal/predpushforce/disable_pullup_expr_sublink/enable_sublink_pullup_enhanced/remove_redundant_distinct_group_by,位定义在 `rewrite_param` 枚举(guc.h:398-412),默认值为 MAGIC_SET(guc_sql.cpp:3098);全树 grep 无任何 naaj/null-aware 反连接实现。本树对 NOT IN 的实际机制是:EXISTS/NOT EXISTS 经 `convert_EXISTS_sublink_to_join`(subselect.cpp:2212)转 JOIN_SEMI/JOIN_ANTI(subselect.cpp:2348);IN/NOT IN 经 `convert_ANY_sublink_to_join`(subselect.cpp:2098)且 under_not 时需通过 `convert_joinqual_to_antiqual` 才转 JOIN_ANTI(subselect.cpp:2183);OR 内 NOT IN 由 `convert_ORANY_to_join`(subselect.cpp:6173)处理,并以 IS NOT NULL NullTest 替换子链(subselect.cpp:6228),即子查询可能返回 NULL 时并不产生 NULL-aware 反连接。真机回填（2026-11-30，VastBase Build 9 真机 实测）：`SHOW rewrite_rule` = magicset, enable_any_sublink_pullup_enhanced, pullup_empty_from_list_subquery, not_in_null_elimination, naaj_optimizer——**naaj_optimizer 为 VastBase 定制位，档案原文对 VastBase 成立**；开源 6.0.0 基线无此位亦无 NAAJ 实现，两侧行为不可互推，VastBase 侧改写效果以 EXPLAIN 实测为准。
 
 ### VastBase 3.0.9+ 配置（原断言已被修正,启用前必须实测）
 
 ```sql
 -- 启用NULL-Aware Anti-Join优化
 SET enable_mergejoin = off;  -- 可选: 优先使用Hash Join(enable_mergejoin 定义于 guc_sql.cpp:844)
-SET rewrite_rule = 'magicset, naaj_optimizer';  -- VastBase 定制位,204 Build 9 实测可 SET(2026-11-30);
+SET rewrite_rule = 'magicset, naaj_optimizer';  -- VastBase 定制位,Build 9 真机 实测可 SET(2026-11-30);
                                                 -- openGauss 6.0.0 开源基线无此值(guc_sql.cpp:243),不可跨基线照搬
--- 修正说明（2026-11-30 源码对账+真机回填）: 本语句曾因开源基线无 naaj_optimizer 被删除,后经 204 Build 9
+-- 修正说明（2026-11-30 源码对账+真机回填）: 本语句曾因开源基线无 naaj_optimizer 被删除,后经 Build 9 真机
 -- 实测确认该位为 VastBase 定制扩展、可正常 SET,已恢复;开源基线环境请改走下方"手动改写方法"。
 
 -- 验证执行计划
@@ -598,7 +598,7 @@ NOT IN Filter操作耗时占比
 
 **VastBase 3.0.9+**:
 ```sql
-ALTER DATABASE <db> SET rewrite_rule = 'magicset, naaj_optimizer';  -- VastBase 定制位,204 Build 9 实测可 SET(2026-11-30)
+ALTER DATABASE <db> SET rewrite_rule = 'magicset, naaj_optimizer';  -- VastBase 定制位,Build 9 真机 实测可 SET(2026-11-30)
 -- 修正说明（2026-11-30 源码对账+真机回填）: 本语句曾因开源基线无该值被删除,经真机实测确认 VastBase
 -- 定制支持后恢复;开源基线环境一律按下方"VastBase 3.0.9-"路径手动改写。
 ```
@@ -668,7 +668,7 @@ WHERE region = 'INVALID';
     ↓
 检查VastBase版本
     ↓
-┌─ 3.0.9+: SHOW rewrite_rule 含 naaj_optimizer 即支持(VastBase 定制位;204 Build 9 已确认存在;
+┌─ 3.0.9+: SHOW rewrite_rule 含 naaj_optimizer 即支持(VastBase 定制位;Build 9 真机 已确认存在;
 └─ 3.0.9-: 检查子查询列是否允许NULL
     ↓
     ├─ 允许NULL: 必须改写为NOT EXISTS
@@ -703,4 +703,4 @@ WHERE region = 'INVALID';
 - **源码对账状态（2026-11-30 全库审计）**：已逐项源码对账（2026-11-30，基线 openGauss-server-v6.0.0）：核 4 条，修正 4 处，未决 1 项。
   - 修正：原文"3.0.9+ 支持 NAAJ、配置 `rewrite_rule='naaj_optimizer'`"共 4 处（版本矩阵/SET 示例/ALTER DATABASE/总结与决策树）——本树 `rewrite_options[]`（guc_sql.cpp:243）与 `rewrite_param` 位定义（guc.h:398-412）均无 naaj_optimizer，全树亦无 null-aware 反连接实现；rewrite_rule 默认值 MAGIC_SET（guc_sql.cpp:3098）。
   - 补锚：EXISTS/NOT EXISTS 转 JOIN_SEMI/JOIN_ANTI = subselect.cpp:2212/:2348；NOT IN 转 JOIN_ANTI 路径 = subselect.cpp:2098/:2183；OR 内 NOT IN 以 IS NOT NULL NullTest 替换 = subselect.cpp:6173/:6228；enable_mergejoin = guc_sql.cpp:844。
-  - 已回填（2026-11-30）：204 vb309 Build 9 `SHOW rewrite_rule` 实测含 naaj_optimizer，NAAJ 为 VastBase 定制位；开源 6.0.0 基线无此位。
+  - 已回填（2026-11-30）：VastBase Build 9 真机 `SHOW rewrite_rule` 实测含 naaj_optimizer，NAAJ 为 VastBase 定制位；开源 6.0.0 基线无此位。

@@ -6,7 +6,7 @@
 > 行 + pg_stats 统计；输出=每个 path 的 sel/rows/cost 复算表与选择过程。
 > 采样配方：会话 `SET logging_module='on(OPT,OPT_JOIN)'; SET log_min_messages=debug4;`
 > （debug2 已够主链，debug4 额外给逐子句 s1；用完 RESET，防日志爆量）。
-> 本手册全部数字来自 env-T vb309（V3.0 Build 9 **patch:1**）实测样本
+> 本手册全部数字来自 env-T（V3.0 Build 9 **patch:1**）实测样本
 > （2026-11-04，fixture 见 `evals/fixtures/optjoin_309psu1/`）。
 
 ## 输出行格式 → 计算点对照（file:line 实锚）
@@ -101,7 +101,7 @@ MJ：initial startup 含两侧排序（73.33），final 加重扫/输出 cpu →
 
 ## 版本注记
 
-- 实测环境：env-T vb309 用户（V3.0 Build 9 patch:1，openGauss 6.0.0 基线同源）；
+- 实测环境：env-T 用户（V3.0 Build 9 patch:1，openGauss 6.0.0 基线同源）；
   源码锚点取自 openGauss 6.0.0 树，与该实例同代
 - DEBUG 级别：主链 DEBUG1/DEBUG2，逐子句 s1 需 DEBUG4；log 行格式带
   `[模块名] DEBUG:` 前缀与 query_id

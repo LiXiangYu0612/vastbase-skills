@@ -159,7 +159,7 @@ ATExecExchangePartition（tablecmds.cpp:28050）：
   `src/gausskernel/optimizer/util/`，路由在 `src/gausskernel/cbb/utils/partition/partrouting.cpp`。
 - ⚠ 待实测对账（VastBase 侧）：default_index_kind 默认值是否与开源基线一致、
   EXCHANGE 语法变体（WITH/ WITHOUT VALIDATION 措辞）、GPI 维护命令面——
-  现场遇到时在 204/env-T 补一手实测再回灌本注记。
+  现场遇到时在 env-T 补一手实测再回灌本注记。
 
 ## 来源
 

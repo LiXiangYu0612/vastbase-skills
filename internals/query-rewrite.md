@@ -37,7 +37,7 @@ intargetlist / predpush / predpushnormal / predpushforce /
 disable_pullup_expr_sublink / enable_sublink_pullup_enhanced /
 remove_redundant_distinct_group_by。
 
-**VastBase Build 9（204 vb309 实测）合法值共 23 值**——取得方法：向
+**VastBase Build 9（Build 9 真机实测）合法值共 23 值**——取得方法：向
 `SET rewrite_rule` 喂非法值，内核 HINT 报出全集（权威枚举，无需猜）：
 
 > none, lazyagg, magicset, partialpush, uniquecheck, disablerep, intargetlist,
@@ -76,7 +76,7 @@ jointree 无子计划 → `push_down_qual()`（:5502）：对关联键涉及的�
 `内表键 = ANY(select 外表键 from 外表 where 外层条件)` 下推进子查询——
 **先半连接收窄输入，再聚合/LIMIT**（经典 Magic Set）。
 
-- env-T 真机（vastbase@5432）实测对比（ms_t1/ms_t2 各 1000 行，外层 filter b=10）：
+- env-T 真机实测对比（ms_t1/ms_t2 各 1000 行，外层 filter b=10）：
   ON=子查询先 Hash Semi Join(x.a=t1.a 且 t1 过滤) → HashAggregate；OFF=全表
   HashAggregate 后再与外层 join
 - 反例不改写（magic_set.out 2276 行回归）：外连接、子查询含 any_sublink、

@@ -37,8 +37,8 @@
 | 一支 int **显式写** `::numeric(20,0)` | numeric(20,0) | 可展平可推：正常支 Index Cond，cast 支 Filter（`col::numeric = const` 不可索引化） |
 | 单表 cast 视图（无 union） | — | 谓词可推到子查询层，cast 列 Filter |
 
-实测环境：PG 17.10（204 v5@9432）、VastBase 3.0.8（204 vastbase@5432）、VastBase 3.0.9
-（204 vb309@6432），行为逐节点一致。
+实测环境：PG 17.10 真机、VastBase 3.0.8 真机、VastBase 3.0.9
+（Build 9 真机），行为逐节点一致。
 
 ## 判据（30 秒定位）
 
@@ -104,7 +104,7 @@ openGauss 6.0.0 树（本域内核基线）。更老版本未实测；闸门逻�
   **唯一** int 列 = `mat_project_info.project_id (integer)`，经 `*SELECT* 21` 分支以别名进
   union（其余分支 order_id 全为 numeric 族）——用户先定位到"某分支变成 int"，本文补齐机制
   与全量对账。
-- 红绿矩阵：204 三实例（v5@9432 / vastbase@5432 / vb309@6432），2026-11-22，脚本随文件
+- 红绿矩阵：三真机（PG 17.10 / VastBase 3.0.8 / VastBase 3.0.9），2026-11-22，脚本随文件
   （vc1~vc4 / vf2+vf3 形态）。
 - 源码：PG 17.10 `analyze.c:2210-2229`、`prepjointree.c:2067-2069,2115`；openGauss 6.0.0
   `analyze.cpp:4097`、`prepjointree.cpp:1820,1864`。

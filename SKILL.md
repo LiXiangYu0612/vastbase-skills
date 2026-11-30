@@ -124,7 +124,7 @@ vastbase/
 | ★拼接 IN→EXISTS 等价改写 | `sql/references/inlist-concat-to-exists.md` | HIS 老 SQL `col1\|\|col2 IN (select ...)` 改两列等值 EXISTS 的等价性判定：拼接单射前提、幽灵放行机制（实测复现）、16 场景红绿对账配方、rn=1 tie 压行行为 |
 | ★UNION ALL 视图分支类型不一致→谓词完全不推 | `sql/references/union-all-view-branch-type-mismatch.md` | 大视图外等值条件推不进/`Subquery Scan` 顶层 Filter/全分支全表扫：某分支基表列基类型（如 int）≠其余分支 → 整视图不可展平（tlist_same_datatypes 闸门，PG/OG 源码行号）；`\d`/`pg_get_viewdef` 均不显隐式 cast；逐分支类型对账配方+修复（显式 cast+同型表达式索引，三引擎实测） |
 | SQLHC 配套与速查 | `sql/sqlhc-integration.md` · `sql/sqlhc-quickref.md` · `sql/optimizer-usage.md` · `sql/quick-reference.md` | SQLHC 集成细节、速查表、使用指引（并入件的配套四件） |
-| SQL PATCH 计划固化/语句拦截 | `sql/sql-patch.md` | 症状9B"锁计划"的官方出口：按 unique_sql_id 注入 hint（204 实测 dbe_sql_util 六函数）；ABORT 补丁=应急杀语句；不生效三查（enable/id/不支持 hint 被静默剔除） |
+| SQL PATCH 计划固化/语句拦截 | `sql/sql-patch.md` | 症状9B"锁计划"的官方出口：按 unique_sql_id 注入 hint（真机实测 dbe_sql_util 六函数）；ABORT 补丁=应急杀语句；不生效三查（enable/id/不支持 hint 被静默剔除） |
 | 核心等待事件源码判读 | `internals/core-events-deep-dive.md` | Top Event 定性：触发路径、正常形态、异常判据（六事件） |
 | 缓冲管理器全流程 | `internals/buffer-manager.md` | BufferAlloc 读取/淘汰/脏页自刷；BufStrategyGet 淘汰压力信号；前台双写因果链 |
 | ERROR/FATAL 家族机理与排查 | `internals/error-fatal-mechanics.md` | 读 logrpt：每族错误的抛出点、触发条件、排查路径 |

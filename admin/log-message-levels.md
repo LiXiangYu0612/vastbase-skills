@@ -6,7 +6,7 @@
 > 起源：2026-11-25 用户问"级别哪个高？看不出来"——`set log_min_messages` 的
 > ERROR HINT 列表（debug...info, notice, warning, error, log, fatal, panic）
 > **只是枚举列举，不是严重度排序**。本文以 PG17.10 源码钉死两条排序线与
-> LOG 的乱序特判（VB/openGauss 同血统同源；VB 侧如需可 204 实测复核）。
+> LOG 的乱序特判（VB/openGauss 同血统同源；VB 侧如需可真机实测复核）。
 
 ## 级别常量（elog.h:26-56，数值低=级别低）
 

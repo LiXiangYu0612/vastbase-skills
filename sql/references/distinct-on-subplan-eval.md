@@ -4,8 +4,8 @@
 
 | 引擎 | 求值位置 | 执行次数 | 证据 |
 |---|---|---|---|
-| VastBase G100 3.0.9（openGauss 系） | Unique（去重）**之上**的 Result 节点 | = 去重后行数 | env204 vb309@6432，EXPLAIN ANALYZE 字典探测 `loops=2`（去重前 3 行） |
-| PostgreSQL 17.10 | join/Sort 层（去重**前**） | = 去重前展开行数 | env204 v5@9432，`SubPlan ... loops=3` |
+| VastBase G100 3.0.9（openGauss 系） | Unique（去重）**之上**的 Result 节点 | = 去重后行数 | VastBase 3.0.9 真机，EXPLAIN ANALYZE 字典探测 `loops=2`（去重前 3 行） |
+| PostgreSQL 17.10 | join/Sort 层（去重**前**） | = 去重前展开行数 | PG 17.10 真机，`SubPlan ... loops=3` |
 
 VB 计划形状：`Result(Output 含 (SubPlan)) ← Unique ← Sort ← joins`——Sort/Unique 只搬运裸列，子查询结果不进排序载荷。
 
@@ -26,7 +26,7 @@ explain (analyze, verbose) <DISTINCT ON 查询>;
 
 ## 来源
 
-2026-11-08 实测：env204 双实例（vb309@6432 = VastBase 3.0.9；v5@9432 = PG17.10），最小复现（2 病人/1 无床位 2 联系人 tie 组）；起因 = hihis.v_his_pats_in_hospital 视图等价改写争议（客户生产 = **VB 3.0.8**，用户 2026-11-08 晚更正）。loops 定论证据出自 3.0.9；3.0.8 未直接实测 loops（手头无 3.0.8 实例：204/156=3.0.9、116=2.2.10），判据仍用本文件配方；3.0.8 侧仅客户回告"原版与改写均走 SubPlan、无性能差"作旁证。
+2026-11-08 实测：真机双实例（VastBase 3.0.9 与 PG 17.10），最小复现（2 病人/1 无床位 2 联系人 tie 组）；起因 = hihis.v_his_pats_in_hospital 视图等价改写争议（客户生产 = **VB 3.0.8**，用户 2026-11-08 晚更正）。loops 定论证据出自 3.0.9；3.0.8 未直接实测 loops（手头无 3.0.8 实例：现有真机为 3.0.9 与 2.2.10），判据仍用本文件配方；3.0.8 侧仅客户回告"原版与改写均走 SubPlan、无性能差"作旁证。
 
 加固轮（同日，全部指向同一结论——VB 侧子查询后置）：200 病人 × 展开 3800 行（SubPlan `loops=201`=去重后）；`query_dop=2`（SMP）不变；含 e 表 + 外层 WHERE 的完全同构形状（Sort rows=2540 → Unique rows=135 → SubPlan `loops=135`）；`rewrite_rule` 无 `disablepullup` 位（3.0.9 报 invalid value）。客户侧实测回告同日确认：原版与改写均走 SubPlan，无性能差——结构改写在此形状上无收益。
 

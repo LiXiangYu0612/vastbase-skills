@@ -37,7 +37,7 @@
 | opfusion / 向量化 / SMP | opfusion ✅深（11-03 成专篇）；**SMP ✅深（2026-11-15 成篇 smp-stream-parallel：Streaming 计划判读/子计划禁并行 planner.cpp:3202/STATE_STREAM 四态/配额×dop 账/六步排查链；线程全生命周期维持⚓）**；向量化结构级已锚深读待专项 | internals/opfusion.md + executor-operators.md + smp-stream-parallel.md |
 | 代价模型/SQLHC 分析/查询转换深潜 | ✅已并入（原独立技能 8 文件迁至 sql/：deep 56KB+sqlhc×3+usage+quickref+references 深潜系列；2026-10-26 用户令"完全并入删源"） | sql/optimizer-deep.md 等 6 件 |
 | 分区表（目录模型/裁剪/路由/GPI/EXCHANGE/统计/超多分区代价） | ✅深（2026-11-15 成篇：pg_partition 目录模型+裁剪五失效形态+interval 自动扩=插入造 DDL partrouting.cpp:102+默认索引 GLOBAL guc.cpp:4934+EXCHANGE 锁面 tablecmds.cpp:28050+分区统计在 pg_partition；⚓=VastBase 侧 default_index_kind 默认值/EXCHANGE 语法待实测对账） | internals/partition-table.md |
-| SQL PATCH 计划固化/语句拦截 | ✅深（2026-11-15 成篇：gs_sql_patch 目录(OID 9050)+unique_sql_id 锚定 hint 注入 sqlpatch.cpp:54-57+ABORT 补丁备库拒建 :175；204 实测 dbe_sql_util 六函数全开） | sql/sql-patch.md |
+| SQL PATCH 计划固化/语句拦截 | ✅深（2026-11-15 成篇：gs_sql_patch 目录(OID 9050)+unique_sql_id 锚定 hint 注入 sqlpatch.cpp:54-57+ABORT 补丁备库拒建 :175；真机实测 dbe_sql_util 六函数全开） | sql/sql-patch.md |
 
 ## 运维域
 
@@ -80,7 +80,7 @@
 | ★四域诊断树（跨层联判入口） | ✅路由级（2026-11-03 立，st=70% 案沉淀：五列基线→A~G 支/CPU↔Network 五通路/组合拳指纹；只路由不复制，阈值全部引自四域文件） | linux/os-triage.md |
 | 内存层（水位/kswapd/swappiness 比例模型/OOM 全链路/workingset/THP） | ✅深；THP 惯例注记、memcg swappiness=v1 专属实锚、vm.rst 未引；2026-11-23 补 tmpfs 多实例节（独立配额/同一物理池/SysV=shmall·POSIX=挂载 size，shmem.c 行级）+ **显式大页节**（hugetlb 预留制 vs THP 两套账，meminfo.c/hugetlb.c 行级；VastBase enable_huge_pages/huge_page_size=sysv_shmem.cpp:82 实锚——全清单对账发现的缺口）+ **shmem swap 语义节**（默认可换出 shmem_writeout:1594；三道闸 SHMEM_F_LOCKED/tmpfs noswap 挂载项/无 swap 设备→钉死；hugetlb 从不换；PG 主段=SysV 可换） | linux/memory.md |
 | 页缓存核心机制（address_space/XArray/folio/LRU/a_ops/截断） | ✅深（2026-11-20 立，7.1-rc4 行级 10 文件精读；DBA 判读速查+双缓存互动） | linux/page-cache.md |
-| XFS 机制与删除恢复（AG/FSBNO 编码/删除三阶段/五级路径） | ✅深（2026-11-23 立，收割 vbdul 战役+xfs-recovery skill 全量；156 真机/204 实测锚；★free-scan 级未真机实测挂账在案） | linux/xfs.md |
+| XFS 机制与删除恢复（AG/FSBNO 编码/删除三阶段/五级路径） | ✅深（2026-11-23 立，收割 vbdul 战役+xfs-recovery skill 全量；真机实测锚；★free-scan 级未真机实测挂账在案） | linux/xfs.md |
 | ext4 机制与删除恢复（位图/删除即清 extent/正道=free 扫描/JBD2） | ✅深（2026-11-23 立，收割 vbdul 战役 memory 定案：300 行端到端/odd-align/位图完整性对账法） | linux/ext4.md |
 | IO 层（page-writeback 四闸门/readahead/iostat 口径/ext4 默认） | ✅深；★blk-mq 行级+★现代 SSD/NVMe 判读域（2026-11-19 用户令"HDD 那一套不适用"：调度器默认由队列拓扑定 NVMe=none/await 三档/SLC cliff 尾刺判读/PLP 与 VWC 源码位/smart-log 六字段判读表/rot=固件申报不可信 core.c:1681/温度降速/TRIM-WAF；NVMe 驱动 core.c+nvme.h 行级）；blk-mq 四文件行级；wbt/iomap 锚点 | linux/io-storage.md |
 | ★cgroup 层（cpu.max/CFS bandwidth/cpuset/pids/memory.high·max/io.max×wbt 分层） | ✅深（2026-11-19 立，7.1-rc4 行级精读 12 文件：throttle/period_timer/distribute 全链、cpu.stat 双 show 本组vs子孙陷阱、high 罚睡 vs max OOM 分叉、pids 逐级 charge、blk-throttle+rq_qos hook 次序；对接 AWR Cgroup 章/OOM 四型/wbt 案） | linux/cgroup.md |
@@ -143,7 +143,7 @@
 ### OS 层（linux/ 13 文件）
 - ✅ **显式大页（hugetlb）**——2026-11-23 本轮补入 memory.md（THP 有/hugetlb 无，
   对账发现；kernel 行级+OG enable_huge_pages 实锚）
-- ⚓ **时钟/时间同步**（NTP/chronyd/跳变对 HA 复制与认证的影响；锚=156 钟慢案）
+- ⚓ **时钟/时间同步**（NTP/chronyd/跳变对 HA 复制与认证的影响；锚=真机时钟慢案）
 - ⛔ swap 专篇——水位/swappiness/OOM/tmpfs 节已闭环，独立成件凑数
 - ⛔ systemd/boot 流程——与库诊断无机制链
 
@@ -198,7 +198,7 @@ kernel 7.1-rc4 镜像/version-variants/glibc-mirror/PG11）逐条核行号有效
       +682）/未镜像文件引用 92/可疑 1（network.md ethtool.c v3.10 锚，
       写时已注明经 git.kernel.org 核对，属镜像外版本核销，维持原标注）；
       "未对账"横幅清零
-      **真机双证修正（2026-11-30，204 vb309 Build 9）**：rewrite_rule 全集
+      **真机双证修正（2026-11-30，VastBase Build 9 真机）**：rewrite_rule 全集
       23 值（基线 13+定制 10，含 naaj_optimizer/use_concat 等）已入
       internals/query-rewrite.md 差集表；pushprednormal 两侧皆非法；PG14
       Parallel Append 篇按基线判"不支持"被真机反转（GUC 存在默认 on），

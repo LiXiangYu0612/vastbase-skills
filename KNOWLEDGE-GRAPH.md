@@ -75,7 +75,7 @@
 - **SQL 层（sql/，7+references）**：sqlhc-analysis（SQLHC 诊断流程）、
   optimizer-deep（代价/查询转换/迁移优化深潜总纲）、sqlhc-integration、
   sqlhc-quickref、optimizer-usage、quick-reference、**sql-patch（计划固化
-  与语句拦截：按 unique_sql_id 注入 hint/ABORT 补丁应急杀；204 实测六函数）**
+  与语句拦截：按 unique_sql_id 注入 hint/ABORT 补丁应急杀；真机实测六函数）**
   + references 深潜系列（原独立技能并入，2026-10-26）
 - **备份恢复层（backup-recovery/，3）**：pitr-mechanism、**backup-window-performance（备份窗口性能四形态：fork 税判例锚/IO 挤占/备份启动强制 checkpoint(xlog.cpp:14766 实锚)/锁形态⚓；★vb_probackup `-r max-rate` 限速实测结论修正——默认 90MB/s 已启用）**、
   **backup-restore-drill（演练配方+13 失败形态：root 残留文件→WAL streaming 误诊/增量只剩 FULL+PTRACK/恢复三改本地化/socket GUC 单数/--time 断粮与补段救急/可恢复上限三元组）**

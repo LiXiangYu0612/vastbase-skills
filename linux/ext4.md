@@ -77,7 +77,7 @@ fs/jbd2（内核侧按文件镜像至 /home/xiang/kernel-src/，jbd2 recovery.c/
 
 ## 来源
 
-- vbdul 战役（2026-06，v0=204 /dev/vda1 真机）：ext4 语义/位图完整性/odd-align/
+- vbdul 战役（2026-06，真机 /dev/vda1）：ext4 语义/位图完整性/odd-align/
   300 行端到端/JBD2 tag 修复全实测；细节存 memory `ext4_*`、`jbd2_*` 系列
 - 内核 fs/jbd2/recovery.c:210-216,577-579（tag 解析）、include/linux/jbd2.h（常量）
 - dumpe2fs/debugfs logdump 权威对照法（2026-06-13 验证 sb/bg 100% 匹配）
