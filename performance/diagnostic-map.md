@@ -100,7 +100,7 @@ ASP 5min 桶（桶内逐秒计数）给因果现场，event 聚合给不了。
 | 强 | **堆栈**（Callstack 前台 LWLOCK 栈 / 后台线程栈，符号+调用点） | 机制层"在哪发生" |
 | 强 | **Max Session Memory Sample**（user·addr·PID·SQL·Top3 Contexts） | 点名谁吃内存、跑的什么 SQL |
 | 强 | **库侧 iostat vs OS disk 对账** | 库内 vs 库外，唯一可靠判别 |
-| 强 | **dmesg / logrpt**（时刻锚） | 硬件/内核/OOM 实锤，定位到分钟 |
+| 强 | **dmesg / logrpt**（时刻锚） | 硬件/内核/OOM 实证，定位到分钟 |
 | 中 | **topsql 九维** | 责任 SQL，但频次型/单次贵要分、%Total 口径要核 |
 | 中 | **OS per-min 序列** | 时段定位，均值会稀释尖刺 |
 | 需甄别 | **event 定性**（Waits 次数、事件类） | STATUS/计数型污染，定性要核源码再当等待 |
@@ -128,7 +128,7 @@ ASP 5min 桶（桶内逐秒计数）给因果现场，event 聚合给不了。
 
 每个症状按三层走，**OS 侧（根因）→ DB 侧（表现）→ OS↔DB 对账（因果）**：
 OS 侧给"环境根因"（net/tcp/内存/磁盘/CPU 的 linux 机制），DB 侧给"库内表现"
-（等待事件/ASP/topsql/日志），对账成对看——同向=实锤因果，对不上=库外因素或口径问题。
+（等待事件/ASP/topsql/日志），对账成对看——同向=实证因果，对不上=库外因素或口径问题。
 OS 侧强关联的症状（连接/IO/内存/CPU/主备延迟）三层都详细；OS 侧弱的（表膨胀/解析）
 OS 侧只做排除。
 
@@ -156,7 +156,7 @@ OS 侧只做排除。
 ⑤ OS侧    OS Memory（MemAvailable/换页/Slab/THP/碎片）+ linux/memory.md 机制层
             └─ 分"库吃满"还是"别的进程吃满"（换页但库内存平稳=库外）
 ⑥ 日志    logrpt 53200/OOM 时刻 + dmesg Memory-OOM 时刻 → 与 ① 的会话/SQL 对齐
-            └─ 报错时刻对上采样时刻=实锤因果，对不上=观察项
+            └─ 报错时刻对上采样时刻=实证因果，对不上=观察项
 ```
 
 定论三分：
@@ -212,7 +212,7 @@ OS 高库内低 = 库外进程（形态2）；CPU 高但 iowait 也高 = 不是 
                （LSN 差），不是脏页体积；分两支：behind 涨+remain_dirty 涨=刷脏吞吐
                跟不上；behind 涨+remain_dirty 稳=队首老页被 pin 刷不动（长查询持钉）
 ③ 责任    Load Profile（commits/s 频次 + WAL written 体积 + WAL write time）
-④ 机制    后台堆栈 WalWriter/CheckPointer + diskstats flush 列（fsync 实锤）
+④ 机制    后台堆栈 WalWriter/CheckPointer + diskstats flush 列（fsync 实证）
 ⑤ 联查    Replication 延迟（同步提交被备库拖？）
 ```
 

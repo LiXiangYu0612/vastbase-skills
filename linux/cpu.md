@@ -60,7 +60,7 @@ kernel/softirq.c（深读）：
   （stat.c:174-179）
 - **自愿切换**（等锁/等 IO/等数据，cswch）vs **非自愿切换**（时间片耗尽/
   被抢占，nvcswch）——`pidstat -w/-wt` 分列。总量 `vmstat` cs
-- DB 判读：VastBase 线程进程（1 进程多线程）高 nvcswch = CPU 争抢实锤；
+- DB 判读：VastBase 线程进程（1 进程多线程）高 nvcswch = CPU 争抢实证；
   高 cswch 伴 IO 等待属正常等待切换，单看 cs 总量会误判
 
 ## sys 间歇性冲高：进程 fork 税与 COW+TLB 广播（案例锚点）
@@ -113,7 +113,7 @@ vb_tool `platform_label()` 三级判定（源码 vb_tool:32575-32602）：① DM
 vendor/product 命中 VM_KEYWORDS（kvm/qemu/vmware/xen/hyper-v/virtualbox 等
 17 词）→ `Virtual (<vendor+product>)`；② DMI 有值但无关键词 → `Physical`；
 ③ DMI 缺失时看 /proc/cpuinfo `hypervisor` flag → `Virtual (hypervisor)`；
-④ 都没有 → 字段空。env-M 实例 `x86_64 / Physical` = DMI 实锤物理机。
+④ 都没有 → 字段空。env-M 实例 `x86_64 / Physical` = DMI 证实物理机。
 
 **两条辅助判据（Platform 为空或需交叉验证时）**：
 
@@ -215,7 +215,7 @@ llist_add_batch 17.89%）；函数族语义=kernel/smp.c 与 arch/x86 TLB flush 
 
 ## 版本注记
 
-- 基线 7.1-rc4；生产机实测：**env-A = CentOS 7, 3.10.0-1160**（2026-10-25 现查，
+- 基线 7.1-rc4；**sched.h:2737-2741 调度类优先序锚 2026-11-30 已对 v7.1-rc4 全文复验通过**（sched.h 全文已入本地镜像）；生产机实测：**env-A = CentOS 7, 3.10.0-1160**（2026-10-25 现查，
   2 核）——该档：CFS（非 EEVDF）、无 PSI、无 sched_ext；softirq 2ms/10 次
   预算、loadavg 口径、状态位定义与 7.1 一致，判读可平移
 - sched_ext（BPF 可编程调度类，sched.h:1840/ext.c）6.12+，生产未见，仅备版本注记

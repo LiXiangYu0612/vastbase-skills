@@ -32,9 +32,9 @@ Function属性
 │   ├── STABLE     (稳定)
 │   └── VOLATILE   (易变)
 ├── 并行安全（Parallelism）
-│   ├── PARALLEL SAFE      (并行安全)
-│   ├── PARALLEL RESTRICTED (并行受限)
-│   └── PARALLEL UNSAFE    (并行不安全)
+│   ├── PARALLEL SAFE      (并行安全)   ← PG 概念对照, 本树无 proparallel 列, 见该节修正说明
+│   ├── PARALLEL RESTRICTED (并行受限)  ← 同上
+│   └── PARALLEL UNSAFE    (并行不安全) ← 同上
 └── 下推属性（SHIPPABLE）
     ├── SHIPPABLE    (可下推)
     └── NOT SHIPPABLE (不可下推)
@@ -67,19 +67,20 @@ VOLATILE + PARALLEL UNSAFE             → ⭐ (避免)
 - 不使用非确定性变量（如current_timestamp）
 - 纯计算逻辑
 
-**源码位置**: `src/backend/catalog/pg_proc.c`
+**源码位置**: `src/common/backend/catalog/pg_proc.cpp`（列定义 `src/include/catalog/pg_proc.h`）
 
 ```c
-// IMMUTABLE函数的判断标准
-#define IMMUTABLE_FLAG  'i'
+// src/include/catalog/pg_proc.h:465-467 — 易变性字符常量
+// (树内无 IMMUTABLE_FLAG 宏, 真实宏名如下)
+#define PROVOLATILE_IMMUTABLE   'i'   /* never changes for given input */
+#define PROVOLATILE_STABLE      's'   /* does not change within a scan */
+#define PROVOLATILE_VOLATILE    'v'   /* can change even within a scan */
 
-// 示例：UPPER函数
-{
-    .proname = "upper",
-    .provolatile = IMMUTABLE_FLAG,  // 'i'
-    .proparallel = 's',  // PARALLEL SAFE
-    .prosrc = "upper_text"
-}
+// 示例：UPPER函数的 pg_proc 行概念示意
+// provolatile = 'i'
+// 修正说明: 原档案示例中的 proparallel 列在本树不存在
+// (全树 grep 无 proparallel), PARALLEL SAFE 是 PostgreSQL 体系,
+// 见"并行安全属性"一节的修正说明
 ```
 
 **对查询转换的影响**:
@@ -173,6 +174,8 @@ expr::type          -- ✅
 1. ❌ 不能用于函数索引
    CREATE INDEX idx_date ON orders(CURRENT_DATE);  -- 错误
    CREATE INDEX idx_date ON orders(order_date);     -- 正确
+   -- 源码依据: 索引表达式检查 contain_mutable_functions (indexcmds.cpp:2195),
+   -- 该函数把非 IMMUTABLE 一律视为 mutable (clauses.cpp:1096: func_volatile != PROVOLATILE_IMMUTABLE)
 
 2. ✅ 可以进行谓词推入（有限）
    SELECT * FROM orders
@@ -322,6 +325,14 @@ RANDOM()            -- VOLATILE
 
 ## 并行安全属性（Parallelism）
 
+> **修正说明（2026-11-30 源码对账）**: 本节整节的 PARALLEL SAFE/RESTRICTED/UNSAFE 三级属性
+> 是 PostgreSQL 的 proparallel 列体系；本 openGauss 6.0.0 树内 pg_proc **没有 proparallel 列**
+> （全树 grep 无此字段），也不存在 `is_parallel_safe()` / `compute_parallel_worker()` /
+> `func_parallel_safe()` 函数，`max_parallel_workers_per_gather` GUC 与 Gather(Workers: N)
+> 计划形态同样不存在。openGauss 的并行是 SMP 多线程模型，是否并行只由 query_dop 与
+> set_default_stream 的门控决定（streamplan_single.cpp:76），没有函数级并行安全属性。
+> 本节以下内容按原档案保留作 PG 概念对照阅读，其中"源码位置/源码"引用不适用于本树。
+
 ### 1. PARALLEL SAFE（并行安全）
 
 **定义**: 函数可以安全地在并行Worker进程中执行
@@ -334,20 +345,12 @@ RANDOM()            -- VOLATILE
 **源码位置**: `src/backend/optimizer/path/costsize.c`
 
 ```c
-// is_parallel_safe() 函数
-bool is_parallel_safe(PlannerInfo *root, Node *node)
-{
-    // 检查函数是否标记为PARALLEL SAFE
-    if (IsA(node, FuncExpr)) {
-        FuncExpr *funcexpr = (FuncExpr *) node;
-        
-        if (func_parallel_safe(funcexpr->funcid)) {
-            return true;
-        }
-    }
-    
-    return false;
-}
+// 修正说明: 本树 src/gausskernel/optimizer/path/costsize.cpp 内不存在 is_parallel_safe()
+// 与 func_parallel_safe(), 原代码块系 PG 教学写法, 已删。
+// 本树内 volatile 函数对优化行为的真实影响点:
+//   contain_volatile_functions (src/gausskernel/optimizer/util/clauses.cpp:1059)
+//   阻断等价类/分布键匹配 (allpaths.cpp:3889 ec_has_volatile, :4011)
+//   阻断表达式索引与谓词蕴含 (createplan.cpp:2582, :2775)
 ```
 
 **性能影响**:
@@ -407,12 +410,19 @@ SELECT nextval('seq'), col1 FROM large_table;
 
 ### 1. SHIPPABLE的真实含义（VastBase单机版）
 
-**重要更正**: VastBase是单机数据库，不是分布式数据库！
+> **修正说明（2026-11-30 源码对账）**: 原档案"SHIPPABLE = 在SMP Worker中执行 /
+> NOT SHIPPABLE = 只能在Leader中执行"的更正在源码上不成立。本树中 proshippable
+> 是 pg_proc 的一个 bool 列（src/include/catalog/pg_proc.h:79，注释明确: 若
+> provolatile 非 'i'，由 proshippable 决定该函数能否被 shipping），其消费点在
+> FQS 快速查询下发路径 src/gausskernel/optimizer/util/pgxcship.cpp:2498-2558
+> （get_func_proshippable，用于判定表达式能否下发到 datanode），且 :2525 注释明确
+> **集中式（单机）场景不使用 proshippable 参与判定**。它与 SMP 线程间的执行位置
+> 无关，SMP 也没有独立的 Leader/Worker 进程模型（见"Worker进程中的函数执行"一节）。
 
 ```
 在VastBase单机版中:
-- SHIPPABLE: 函数可以在SMP Worker进程中执行 ✅
-- NOT SHIPPABLE: 函数只能在Leader进程中执行 ❌
+- SHIPPABLE: 函数可以在SMP Worker进程中执行 ✅ （原档案表述，源码不成立，见上）
+- NOT SHIPPABLE: 函数只能在Leader进程中执行 ❌ （同上）
 
 SMP并行执行模型:
 Leader进程 (主进程)
@@ -521,33 +531,16 @@ SELECT id, upper_col, CURRENT_USER FROM temp;
 
 ### 1. 谓词推入（Predicate Pushdown）
 
-**源码位置**: `src/gausskernel/optimizer/plan/createplan.c`
+**源码位置**: `src/gausskernel/optimizer/plan/createplan.cpp`
 
 ```c
-// can_push_down_predicate() 函数
-static bool can_push_down_predicate(Node *node)
-{
-    // 检查函数是否可下推
-    if (IsA(node, FuncExpr)) {
-        FuncExpr *funcexpr = (FuncExpr *) node;
-        
-        // IMMUTABLE函数总是可以下推
-        if (func_immutable(funcexpr->funcid)) {
-            return true;
-        }
-        
-        // STABLE函数有限下推
-        if (func_stable(funcexpr->funcid)) {
-            // 检查是否在安全位置
-            return is_safe_for_pushdown(funcexpr);
-        }
-        
-        // VOLATILE函数不能下推
-        return false;
-    }
-    
-    return true;
-}
+// 修正说明: 本树不存在 can_push_down_predicate() / func_immutable() /
+// func_stable() / is_safe_for_pushdown(), 原代码块系教学写法, 已删。
+// 本树内谓词可用性的真实把关函数是易变性判定:
+//   contain_volatile_functions (clauses.cpp:1059)
+//     - 阻断谓词进等价类/分布键: allpaths.cpp:3524, :3657, :3889 (ec_has_volatile)
+//     - 阻断谓词被索引谓词蕴含 (即不再从 qpqual 剔除): createplan.cpp:2582, :2775
+//   含 volatile 函数的谓词仍会保留为过滤条件, 但不再参与等价类推理与下推化简
 ```
 
 **实际影响**:
@@ -587,24 +580,21 @@ WHERE t1.col = nextval('seq');
 
 ### 2. 表达式预计算
 
-**源码位置**: `src/gausskernel/optimizer/util/clauses.c`
+**源码位置**: `src/gausskernel/optimizer/util/clauses.cpp`
 
 ```c
-// eval_const_expressions() 函数
-Node *eval_const_expressions(Node *node)
-{
-    // IMMUTABLE函数可以预计算
-    if (is_immutable_func(node)) {
-        if (all_args_are_const(node)) {
-            return evaluate_function(node);  // 预计算
-        }
-    }
-    
-    // STABLE函数不能预计算
-    // VOLATILE函数不能预计算
-    
-    return node;
-}
+// eval_const_expressions (clauses.cpp:2372, 入参为 (PlannerInfo* root, Node* node))
+// 真实预计算门在 evaluate_function (clauses.cpp:4293):
+//   - 实参全为 Const 时才尝试化简 (:4331-4338 has_nonconst_input 判定)
+//   - 易变性门 (:4363):
+if (funcform->provolatile == PROVOLATILE_IMMUTABLE)
+    /* okay */;                                   // IMMUTABLE: 无条件可预计算
+else if (context->estimate && funcform->provolatile == PROVOLATILE_STABLE)
+    /* okay */;                                   // STABLE: 仅代价估算上下文可估
+else
+    return NULL;                                  // 其余 (含VOLATILE) 不化简
+// 化简动作: evaluate_function → evaluate_expr (clauses.cpp:4876)
+// 修正说明: 原代码块的 is_immutable_func/all_args_are_const 为虚构名, 已按源码改写
 ```
 
 **实际影响**:
@@ -640,29 +630,16 @@ WHERE col = RANDOM();
 
 ### 3. 连接顺序优化
 
-**源码位置**: `src/gausskernel/optimizer/path/joinrels.c`
+**源码位置**: `src/gausskernel/optimizer/path/joinrels.cpp`
 
 ```c
-// make_join_rel() 函数
-static JoinPath *make_join_rel(PlannerInfo *root, RelOptInfo *rel1, RelOptInfo *rel2)
-{
-    // 计算Join的Cost
-    join_cost = calculate_join_cost(rel1, rel2);
-    
-    // 检查Join条件中的函数
-    if (contains_immutable_func(join_clause)) {
-        // IMMUTABLE函数：精确Cost计算
-        join_cost = exact_cost_calculation(rel1, rel2);
-    } else if (contains_stable_func(join_clause)) {
-        // STABLE函数：估算Cost计算
-        join_cost = estimated_cost_calculation(rel1, rel2);
-    } else {
-        // VOLATILE函数：保守Cost计算
-        join_cost = conservative_cost_calculation(rel1, rel2);
-    }
-    
-    return create_join_path(join_cost);
-}
+// 修正说明: make_join_rel 真实存在 (joinrels.cpp:555, 返回 RelOptInfo*),
+// 但原代码块按函数易变性分档计算连接代价的 contains_immutable_func /
+// exact_cost_calculation / estimated_cost_calculation / conservative_cost_calculation
+// 在树内均不存在, 属教学写法, 已删。
+// make_join_rel 的真实职责: 组合两个 RelOptInfo、生成各连接方法路径并 set_cheapest,
+// 函数易变性对连接的影响走的是等价类/代价估算链路 (见"谓词推入"一节的 contain_volatile_functions),
+// 不存在按易变性分档的代价公式
 ```
 
 **实际影响**:
@@ -705,23 +682,13 @@ WHERE o.order_date = CURRENT_DATE;
 **源码位置**: `src/backend/optimizer/path/costsize.c`
 
 ```c
-// compute_parallel_worker() 函数
-static int compute_parallel_worker(RelOptInfo *rel, double heap_pages)
-{
-    // 检查Relation中的函数
-    if (contains_unsafe_funcs(rel)) {
-        // 包含PARALLEL UNSAFE函数
-        return 0;  // 不使用并行
-    }
-    
-    if (contains_restricted_funcs(rel)) {
-        // 包含PARALLEL RESTRICTED函数
-        return 1;  // 限制并行度
-    }
-    
-    // PARALLEL SAFE函数
-    return max_parallel_workers;  // 最大并行度
-}
+// 修正说明: 本树 costsize.cpp 内不存在 compute_parallel_worker() /
+// contains_unsafe_funcs() / contains_restricted_funcs(), 原代码块系 PG 教学写法, 已删。
+// 本树并行度的真实决定链: query_dop GUC (guc_sql.cpp:2268) →
+// set_default_stream 门控 (streamplan_single.cpp:76-95) →
+// 流路径生成 (smpDesc, src/include/optimizer/stream_cost.h:53),
+// 无函数级并行属性参与; 函数易变性对并行的影响仅通过代价估算
+// 与分布键选择间接触达 (见"谓词推入"一节)
 ```
 
 **实际影响**:
@@ -762,22 +729,12 @@ Seq Scan  -- 不使用并行
 **源码位置**: `src/backend/executor/execParallel.c`
 
 ```c
-// ExecParallelScan() 函数
-static void ExecParallelScan(ParallelContext *pcxt, ScanState *scan_state)
-{
-    // 在Worker进程中执行扫描
-    foreach (worker in pcxt->workers) {
-        // 检查函数是否可在Worker中执行
-        if (is_shippable_to_worker(scan_state->qual)) {
-            // SHIPPABLE函数：在Worker中执行
-            worker->execute_func_in_worker(scan_state->qual);
-        } else {
-            // NOT SHIPPABLE函数：在Leader中执行
-            worker->send_data_to_leader(scan_state->tuples);
-            leader->execute_func_in_leader(scan_state->qual);
-        }
-    }
-}
+// 修正说明: 本树不存在 execParallel.c / ExecParallelScan() / ParallelContext /
+// is_shippable_to_worker(), 原代码块系 PG 教学写法, 已删。
+// openGauss SMP 是多线程模型而非多进程 Worker: 生产者/消费者由
+// src/gausskernel/process/stream/ 下的 streamMain.cpp / streamProducer.cpp /
+// streamConsumer.cpp / execStream.cpp 以线程方式实现, 数据经 Stream 算子交换,
+// 不存在按函数 shippability 分派执行位置的逻辑
 ```
 
 ---
@@ -815,11 +772,11 @@ SELECT ...;
 -- ⚠️ 是否有"InitPlan"（STABLE函数）
 
 -- 2. 函数属性检查
-SELECT 
+-- 修正说明: pg_proc 无 proparallel 列, 已从查询中移除;
+-- proshippable 仅分布式 FQS 下发判定使用, 单机场景恒 t (pgxcship.cpp:2525)
+SELECT
     proname,
-    provolatile,
-    proparallel,
-    proshippable
+    provolatile
 FROM pg_proc
 WHERE proname = 'your_function';
 
@@ -1044,9 +1001,10 @@ WHERE amount > 1000;
 
 ```sql
 1. 创建函数时正确设置属性
-   CREATE FUNCTION func(...) 
+   -- 修正说明: 本树 CREATE FUNCTION 语法无 PARALLEL 子句 (gram.y 无 PARALLEL 选项,
+   -- 仅有 A 兼容模式的 PARALLEL_ENABLE), 已从示例中移除
+   CREATE FUNCTION func(...)
    IMMUTABLE  -- 或 STABLE
-   PARALLEL SAFE
    LEAKPROOF
    ...;
 
@@ -1065,3 +1023,9 @@ WHERE amount > 1000;
 **文档完成时间**: 2026-04-17  
 **版本**: v1.0  
 **状态**: ✅ 完成
+
+## 版本注记
+
+- 已逐项源码对账（2026-11-30，基线 openGauss-server-v6.0.0 本机树）：核 12 条源码级断言，修正 14 处，未决 1 项。核心结论：本树无函数级并行安全属性，PARALLEL SAFE/RESTRICTED/UNSAFE 全节按 PG 概念对照保留（节首已加修正说明）；SHIPPABLE 原档案的"SMP Worker/Leader 执行位置"解释在源码上不成立。
+- 修正清单：① pg_proc 源码路径为 src/common/backend/catalog/pg_proc.cpp（非 src/backend/catalog/pg_proc.c）；② 树内无 IMMUTABLE_FLAG 宏，真实常量为 PROVOLATILE_IMMUTABLE/STABLE/VOLATILE = 'i'/'s'/'v'（pg_proc.h:465-467）；③ pg_proc 无 proparallel 列（全树 grep 无此字段），示例与属性检查清单已删该列；④ PARALLEL SAFE/RESTRICTED/UNSAFE 三级属性体系本树不存在，is_parallel_safe()/func_parallel_safe()/compute_parallel_worker()/contains_unsafe_funcs()/contains_restricted_funcs() 均无对应实体（costsize.cpp 内核过）；⑤ max_parallel_workers_per_gather GUC 与 Gather(Workers: N) 计划形态不存在（全文相关 SET 示例语句按 PG 对照保留）；⑥ SHIPPABLE 真实语义 = pg_proc.proshippable bool 列（pg_proc.h:79），消费点在 FQS 下发判定 pgxcship.cpp:2498-2558（get_func_proshippable），且 :2525 注明集中式场景不参与判定，与 SMP 执行位置无关；⑦ 本树不存在 execParallel.c/ExecParallelScan()/ParallelContext/is_shippable_to_worker()，SMP 为多线程模型（src/gausskernel/process/stream/ 四文件）；⑧ 谓词推入的 can_push_down_predicate()/func_immutable()/func_stable()/is_safe_for_pushdown() 不存在，真实把关为 contain_volatile_functions（clauses.cpp:1059）及 allpaths.cpp:3524/3657/3889、createplan.cpp:2582/2775 调用链；⑨ eval_const_expressions 真实签名 (PlannerInfo*, Node*)（clauses.cpp:2372），预计算门在 evaluate_function（:4293，IMMUTABLE 无条件化简 :4363，STABLE 仅 estimate 上下文），原 is_immutable_func/all_args_are_const 为虚构名；⑩ make_join_rel 存在（joinrels.cpp:555）但按易变性分档计代价的函数组均不存在；⑪ STABLE 函数不能进函数索引已补源码依据（indexcmds.cpp:2195 + clauses.cpp:1096 func_volatile != PROVOLATILE_IMMUTABLE）；⑫ CREATE FUNCTION 语法无 PARALLEL 子句（gram.y 无 PARALLEL 选项，仅 A 兼容 PARALLEL_ENABLE），最佳实践示例已修正；⑬ volatile 对并行的真实影响点改为等价类/分布键阻断（allpaths.cpp:3889/4011）。
+- 未决 1 项：文内"常见 IMMUTABLE/STABLE/VOLATILE 函数"清单（upper/nextval/random 等）属 catalog 初始数据层，本树初始 catalog 数据未逐函数核验，清单按原文保留未锚。

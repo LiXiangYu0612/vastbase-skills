@@ -111,7 +111,7 @@ backlog+somaxconn（只买缓冲时间）→ tcp_abort_on_overflow=1（快失败
 ### conntrack（nf_conntrack）
 - 装载防火墙/nat 模块才有这层；表容量 `nf_conntrack_max`
   （net/netfilter/nf_conntrack_core.c:205），**满时先 early_drop 淘汰旧表项
-  （:1463），淘汰不出来才丢包**——文案实锤：`nf_conntrack: table full,
+  （:1463），淘汰不出来才丢包**——文案实证：`nf_conntrack: table full,
   dropping packet`（nf_conntrack_core.c:1674；netns 变体 :1676；expectation
   表满 :507）
 - 判读（查满没满）：`/proc/sys/net/netfilter/nf_conntrack_count` 贴
@@ -171,7 +171,7 @@ backlog+somaxconn（只买缓冲时间）→ tcp_abort_on_overflow=1（快失败
 - **铁判据**：报错文案 reset=状态死（路径通）；timeout=包没到对端 TCP。
   tcpdump 见包而 `TcpInSegs` 不涨=死在 netfilter/conntrack；根本不见包=
   MAC 黑洞。客户端 RST 与服务端重传**同 seq 配对** + 客户端 TcpOutRsts
-  涨幅 ≈ 服务端日志 reset 条数 = 反射机制实锤。
+  涨幅 ≈ 服务端日志 reset 条数 = 反射机制实证。
 
 ## firewalld reload（firewall-cmd --reload 会不会断/reset 连接，源码定论）
 
@@ -194,12 +194,12 @@ rules. This was confusing to users. To get the old behavior set this to
 ——管的是**运行时接口归区与 direct 规则**，不碰 conntrack；2.3+ 新增
 `ReloadPolicy`（官方原文明确 "all traffic except established connections
 is dropped while reloading the firewall rules"），是 established 放行的
-又一纸面实锤。文档：firewalld.org/documentation/man-pages/firewalld.conf.html
+又一纸面实证。文档：firewalld.org/documentation/man-pages/firewalld.conf.html
 （源码锚 main:config/firewalld.conf#67-73、doc/xml/firewalld.conf.xml#182-208）。
 
 **两后端行为关键差异**：
 
-| 后端 | reload 窗口内 established | 机制实锤 |
+| 后端 | reload 窗口内 established | 机制实证 |
 |---|---|---|
 | nftables **≥0.7.0**（RHEL8 后期/openEuler 20.03 SP2+ 默认） | **全程放行** | set_policy("DROP") 建独立临时表 `firewalld_policy_drop`：filter 三链挂 input/forward/output，优先级 0+10-1=**9**（抢在主表 10 之前），链尾 policy drop + 每链 `ct state established,related accept`（nftables.py `build_set_policy_rules`/`_build_set_policy_rules_ct_rules`；`build_flush_rules` 注释明说这张表不 flush）。上游修复 commit `67aa1ce6a9`（2019-03-04 "nftables: allow existing connections during reload"） |
 | nftables **0.6.6（含 openEuler 0.6.6-x）** | **同样被临时 DROP 策略丢弃** | 0.6.6 的 `build_set_policy_rules("DROP")` 是 **raw prerouting/output 优先级 -291 policy drop，无任何 ct 例外**（nftables.py:365-376）——比 conntrack 还早，established 照丢；0.7.0 才改成 filter 钩子+ct 例外 |
@@ -285,7 +285,7 @@ NF_DROP（:65）。内核无默认值（随规则带入），默认值全是用�
 `icmpx admin-prohibited`（nftables.py `_reject_fragment`）——发 ICMP 不发
 RST；reload 窗口对新包是链策略 DROP，SYN 静默消失 → 客户端表现 connect
 超时。且新规则集第一条恒为 `ct state RELATED,ESTABLISHED(,DNAT) accept`
-全局兜底——**即使 reload 后配置删了某端口放行，已建立连接照样跑**，
+全局兜底——**即使 reload 后配置删了某端口放行，已建立连接仍保持**，
 挂的只是新连接。
 
 **真出 RST/断连的旁因**：rich rule `reject type=tcp-reset`（唯一主动发
@@ -354,7 +354,7 @@ conntrack 节——表满淘汰与 reload 无关；断开侧 RST/FIN 判据见
 OldestXmin → vacuum 清不掉死元组 → 膨胀（`mvcc-visibility.md`/`autovacuum.md`）；
 持锁不放 → `blocking-live.md` 假死持锁；占用连接配额。
 
-**库侧防线（GUC 全套在基线实锤，guc.cpp:2346,2621+）**：
+**库侧防线（GUC 全套在基线实证，guc.cpp:2346,2621+）**：
 
 - `tcp_keepalives_idle/interval/count`：把服务端 socket 的内核 keepalive 拉到
   分钟级（例：idle=300/interval=30/count=3 → ~7 分钟判死）。**GUC 默认
@@ -563,7 +563,7 @@ STP 收敛换路（seq 对得上即续命）、对端 ACK 丢失。判据一条�
    （★JDBC 默认 ssl=false 明文、libpq 系默认 prefer 会协商——server ssl=on
    ≠ 连接都 SSL；复制连接另独立核 pg_hba replication 行）→ 同窗
    EstabResets 按节点对账；辅助 AttemptFails（握手期 RST 的账）与**对端
-   OutRsts**（客户端侧 resets sent 同窗涨=客户端 OS 自产 RST 的实锤，
+   OutRsts**（客户端侧 resets sent 同窗涨=客户端 OS 自产 RST 的实证，
    平=中间设备注入线复活）。
 
 - **Retrans% = RetransSegs/OutSegs**：分子含 SYN-ACK 重传——**全队列堆积时
@@ -605,7 +605,7 @@ STP 收敛换路（seq 对得上即续命）、对端 ACK 丢失。判据一条�
   dev_seq_printf_stats）：`rx_errors` 单列；**drop 列 = rx_dropped +
   rx_missed_errors 合并**（:53）——协议栈丢与 **ring 满丢（rx_missed）在
   这个文件里分不开**
-- **权限口径（源码双版本实锤 + WSL 实测，2026-10-27）**：`ethtool -S`（
+- **权限口径（源码双版本实证 + WSL 实测，2026-10-27）**：`ethtool -S`（
   ETHTOOL_GSTRINGS/GSTATS）、`-g`（GRINGPARAM）、`-i`/速率（GSET/GDRVINFO）
   都在内核 "Allow some commands to be done by anyone" 白名单里——
   **v3.10（CentOS 7 生产档）:1432-1446、7.1-rc4 net/ethtool/ioctl.c:3264-3278
@@ -632,7 +632,7 @@ STP 收敛换路（seq 对得上即续命）、对端 ACK 丢失。判据一条�
    排除（lo / veth\* / docker\* / br-\* / virbr\* / tunl\*），零流量口跳过
 3. **是 bond 就展开 slave**（下）
 
-**bond 口径（源码实锤，2026-10-27）**：
+**bond 口径（源码实证，2026-10-27）**：
 
 - `ethtool -S bond0` = **EOPNOTSUPP，确实查不了**：bond_ethtool_ops 只实现
   get_drvinfo / get_link / get_link_ksettings / get_ts_info 四项

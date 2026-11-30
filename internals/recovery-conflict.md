@@ -59,7 +59,7 @@ standbyXmin 由主库提交日志捎带（见下节），**可能比真实值小
 `standbyRedoCleanupXmin`（=latestRemovedXid/cutoff）与
 `standbyRedoCleanupXminLsn`，**获取快照时若
 standbyXmin ≤ standbyRedoCleanupXmin 且 standbyRedoCleanupXminLsn > redoEndLsn
-则拒绝发快照**（procarray.cpp:1839-1840 实锤）。
+则拒绝发快照**（procarray.cpp:1839-1840 实证）。
 
 ### 连锁事故形态（2210.5 实战，核心逻辑）
 
@@ -92,7 +92,7 @@ standbyXmin 滞后（可能比真实小）是禁快照暴力法的根因（见�
 
 ## 参数控制面（判读速查）
 
-| 参数 | 作用 | 代价/坑 |
+| 参数 | 作用 | 代价/陷阱 |
 |---|---|---|
 | hot_standby_feedback | 备库定期（wal_receiver_status_interval）上报最小 XID，主库 Vacuum 让步 | 主库膨胀/计划受影响；延迟回放备库同时开启更放大 |
 | vacuum_defer_cleanup_age | 延迟 N 个**事务**再清理（非时间） | 量纲反直觉，效果难预期 |

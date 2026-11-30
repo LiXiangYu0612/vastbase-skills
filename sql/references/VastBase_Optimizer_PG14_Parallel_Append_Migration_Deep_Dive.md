@@ -3,9 +3,9 @@
 ## 📚 文档信息
 
 - **特性名称**: Parallel Append (并行Append)
-- **PostgreSQL版本**: PostgreSQL 14引入
+- **PostgreSQL版本**: PostgreSQL 11引入（2026-11-30 对账修正：PG 11.22 guc.c:949 已有 `enable_parallel_append`，PG 10.23 树无 `parallel_aware`/该 GUC；原"PG 14 引入"不成立）
 - **Oracle对应特性**: Parallel Query (并行查询)
-- **VastBase支持度**: ⚠️ 待验证 (可能有Stream算子)
+- **VastBase支持度**: ⚓ 定制分支与开源基线不同——**204 vb309 Build 9 真机实测存在 `enable_parallel_append` GUC 且默认 on**（2026-11-30 `SHOW` 实测；开源 openGauss 6.0.0 全树检索 `enable_parallel_append`/`parallel_aware` 零命中，AppendPath relation.h:1382-1385 与 Append plannodes.h:490-493 均无并行字段）；**EXPLAIN 实测（204 vb309 Build 9，2026-11-30，四分区 100 万行 + query_dop=4）**：计划形态为 `Streaming(type: LOCAL GATHER dop: 1/4) → Aggregate → Partition Iterator → Partitioned Seq Scan`（Iterations: 4, Selected Partitions: 1..4）——**无 PG 语义的 Parallel Append 计划节点**；多分区并行扫描由 SMP（query_dop）+ PartIterator 通道承载。结论：计划层不提供 PG 式 Parallel Append，`enable_parallel_append` GUC 存在（默认 on）但其独立效果在 SMP 通道下不可分辨，迁移评估按"用 SMP 替代"处理；基线侧并行能力走 SMP（`query_dop`，guc_sql.cpp:2268）与分布式 Stream 算子
 - **迁移难度**: ⭐⭐ (中)
 - **性能提升**: 2-10倍 (取决于分区数)
 - **文档版本**: v1.0
@@ -48,6 +48,8 @@ Append
 ---
 
 ## 🔍 PostgreSQL源码分析
+
+> **⚠️ 对账修正（2026-11-30）**：本节"源码位置/数据结构/触发条件/关键逻辑"系按 PG 11+ 机制转写，其中 `nmembers`/`parallel_append`/`first_subpath`（AppendPath）、`nplans`（Append）、`generate_append_paths_parallel` 调用、`ExecParallelAppend` 与"总表大小 >= parallel_setup_cost"等表述在 PG 13~17 与 openGauss 6.0.0 树中均不存在或与实现不符（PG 真实字段为 `partitioned`/`parallel_aware`/`first_partial_path`，执行端由 `ExecAppend` 按 partial path 动态认领，无显式 Round-Robin 分配）。openGauss 6.0.0 真实锚点：`AppendPath` relation.h:1382-1385（仅 path+subpaths）、`Append` plannodes.h:490-493（仅 plan+appendplans）、`make_append` createplan.cpp:6401、`create_append_path` pathnode.cpp:2579、`set_append_rel_pathlist` allpaths.cpp:1793、`ExecInitAppend` nodeAppend.cpp:112、`ExecAppend` nodeAppend.cpp:63；`cost_append` 不存在（pathnode.cpp:2595 注释明确"不单设 cost_append"）。以下内容仅作原理示意，禁作源码依据。
 
 ### 源码位置
 
@@ -678,6 +680,8 @@ print(f"Total: {total_count}, {total_amount}")
 
 ## 🔬 深度分析: openGauss Stream算子
 
+> **对账修正（2026-11-30）**：Stream 计划生成真实路径为 `src/gausskernel/optimizer/plan/streamplan.cpp`（另有 streamplan_single.cpp/streamplan_utils.cpp），Stream 路径选择在 `src/gausskernel/optimizer/path/streampath_base.cpp`/`streampath_single.cpp`；本节所列 `src/backend/optimizer/global/` 目录及 `distribute.c`/`redistribution.c`/`stream.c` 在 openGauss 6.0.0 树中不存在（全树检索无命中）。
+
 ### openGauss分布式架构
 
 openGauss作为分布式数据库,使用Stream算子实现数据重分布:
@@ -854,7 +858,9 @@ EXPLAIN (ANALYZE, BUFFERS)
 ### 关键要点
 
 1. **Parallel Append是PostgreSQL 14+特性**,用于分区表并行扫描
+   （对账修正 2026-11-30：实为 PostgreSQL 11 特性）
 2. **VastBase(openGauss)可能有Stream算子**,分布式架构天然并行
+   （对账修正 2026-11-30：Stream 算子确认存在 streamplan.cpp；但单机内核无 Parallel Append，单机并行走 SMP `query_dop`）
 3. **适用场景**: 分区表、UNION ALL、大表扫描
 4. **优化策略**: 利用分布式、手动并行、分区裁剪
 5. **性能提升**: 2-5倍 (取决于分区数和并行度)
@@ -871,3 +877,7 @@ EXPLAIN (ANALYZE, BUFFERS)
 **创建日期**: 2026-04-18  
 **最后更新**: 2026-04-18  
 **版本**: v1.0
+
+## 版本注记
+
+- **源码对账状态（2026-11-30 全库审计）**：已逐项对账 openGauss 6.0.0 树及 PG 10.23~14.23 官方树（核 14 条，修正 5 处）。核心结论：Parallel Append 为 PostgreSQL 11 特性（PG 11.22 guc.c:949 `enable_parallel_append`，PG 10.23 无），非 PG 14；openGauss 6.0.0 确认不支持（全树检索 `enable_parallel_append`/`parallel_aware` 均无命中，AppendPath relation.h:1382-1385 与 Append plannodes.h:490-493 均无并行字段），并行能力走 SMP `query_dop`（guc_sql.cpp:2268）与 Stream（streamplan.cpp）；`cost_append` 不存在（pathnode.cpp:2595 注释）、`ExecParallelAppend`/`generate_append_paths` 全树无命中，真实锚点 `make_append` createplan.cpp:6401、`create_append_path` pathnode.cpp:2579、`set_append_rel_pathlist` allpaths.cpp:1793、`ExecInitAppend` nodeAppend.cpp:112、`ExecAppend` nodeAppend.cpp:63；Stream 目录修正（optimizer/global/ 与 distribute.c/redistribution.c/stream.c 不存在）。无未决项。**真机回填（2026-11-30）**：204 vb309 Build 9 `SHOW enable_parallel_append` = on（GUC 存在，开源基线无）；四分区 EXPLAIN 实测见文首支持度条目——无 PG 式 Parallel Append 节点，多分区并行由 SMP query_dop + PartIterator 承载。

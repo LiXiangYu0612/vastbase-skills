@@ -23,177 +23,135 @@
 **源码分析**:
 
 ```cpp
-// src/include/nodes/relation.h
-// Path节点的核心结构
+// src/include/nodes/relation.h:1128
+// Path节点的核心结构 (6.0.0树实录)
+// 原档案写的 limit_rows / parallel_degree / parallel_safe / pathorder /
+// partOid / prunedParts / parentids 字段在6.0.0树中均不存在;
+// 并行度字段实名是 dop(int), 流代价 stream_cost 存在, 另有 hint_value 等 openGauss 扩展。
 
 typedef struct Path {
     NodeTag     type;           // 节点类型
-    
-    // 路径类型标识
-    NodeTag     pathtype;       // T_SeqScan, T_IndexScan, T_NestLoop, etc.
-    
-    // 父RelOptInfo指针
+
+    NodeTag     pathtype;       // T_SeqScan, T_IndexScan, T_NestLoop 等 (NodeTag值)
+
     RelOptInfo* parent;         // 该路径代表的关系
-    
-    // 路径代价估计
+    PathTarget* pathtarget;     // 投影目标列及代价/宽度
+    ParamPathInfo* param_info;  // 参数化信息, 无则NULL
+
+    double      rows;           // 估计输出行数
+    double      multiple;
     Cost        startup_cost;   // 启动代价 (输出第一行前的代价)
     Cost        total_cost;     // 总代价 (输出所有行的代价)
-    
-    // 行数估计
-    double      rows;           // 估计输出行数
-    
-    // 路径键 (排序信息)
-    List*       pathkeys;       // PathKey* 列表
-    
-    // 其他参数
-    List*       pathorder;      // 路径排序信息 (仅部分路径使用)
-    Cardinality limit_rows;     // 限制行数 (LIMIT子句)
-    
-    // 并行度
-    int         parallel_degree;// 并行工作线程数
-    
-    // 并行安全
-    bool        parallel_safe;  // 是否可以并行执行
-    
-    // 分区信息
-    Oid         partOid;        // 分区表OID
-    List*       prunedParts;    // 裁剪的分区列表
-    
-    // 流信息
-    double      stream_cost;    // 流式传输代价
-    
-    // 附加信息
-    Bitmapset*  parentids;      // 父关系ID集合
-    
+    Cost        stream_cost;    // 流式传输代价 (openGauss扩展)
+
+    List*       pathkeys;       // PathKey* 列表 (排序序)
+    List*       distribute_keys;// 分布键 (openGauss扩展)
+    char        locator_type;
+    RemoteQueryExecType exec_type;
+    Oid         rangelistOid;
+    int         dop;            // 并行度 (SMP, openGauss用dop而非PG的parallel_workers)
+    Distribution distribution;
+    int         hint_value;     // hint标记 (openGauss扩展, hint路径优先保留)
+    double      innerdistinct;
+    double      outerdistinct;
 } Path;
 
-// PathType枚举
-typedef enum PathType {
-    T_SeqScan,          // 顺序扫描
-    T_IndexScan,        // 索引扫描
-    T_IndexOnlyScan,    // 仅索引扫描
-    T_BitmapScan,       // 位图扫描
-    T_TidScan,          // TID扫描 (CTID扫描)
-    T_SubqueryScan,     // 子查询扫描
-    T_FunctionScan,     // 函数扫描
-    T_ValuesScan,       // Values扫描
-    T_CteScan,          // CTE扫描
-    T_WorkTableScan,    // 工作表扫描 (递归查询)
-    T_ForeignScan,      // 外部表扫描
-    T_NestLoop,         // 嵌套循环连接
-    T_MergeJoin,        // 归并连接
-    T_HashJoin,         // 哈希连接
-    T_Material,         // 物化节点
-    T_Sort,             // 排序节点
-    T_Group,            // 分组节点
-    T_Agg,              // 聚合节点
-    T_Window,           // 窗口函数节点
-    T_Unique,           // 去重节点
-    T_Gather,           // 收集节点 (并行)
-    T_GatherMerge,      // 收集归并节点 (并行)
-    T_Hash,             // 哈希节点
-    T_SetOp,            // 集合操作节点
-    T_LockRows,         // 锁行节点 (SELECT FOR UPDATE)
-    T_Limit,            // 限制节点 (LIMIT/OFFSET)
-    T_NestLoopPath,     // 嵌套循环路径 (未转换为Plan)
-    T_MergeJoinPath,    // 归并连接路径
-    T_HashJoinPath,     // 哈希连接路径
-    ...
-} PathType;
+// 说明: 6.0.0树中没有"PathType枚举"这个类型; 原档案列的 T_SeqScan/T_NestLoop/
+// T_NestLoopPath 等都是 src/include/nodes/nodes.h 里 NodeTag 枚举的值,
+// pathtype 字段直接取这些 NodeTag 值。
 ```
 
 **Path类型分类**:
 
 1. **扫描路径 (Scan Paths)**:
-   - SeqScanPath: 顺序扫描路径
-   - IndexPath: 索引扫描路径
-   - BitmapHeapPath: 位图堆表扫描路径
-   - TidPath: TID扫描路径
-   - SubqueryScanPath: 子查询扫描路径
+   - 顺序扫描无独立结构体, 用基础Path(pathtype=T_SeqScan); 原档案写的 SeqScanPath 在 6.0.0 树中不存在
+   - IndexPath: 索引扫描路径 (relation.h:1217)
+   - BitmapHeapPath: 位图堆表扫描路径 (relation.h:1263)
+   - TidPath: TID扫描路径 (relation.h:1301)
+   - SubqueryScanPath: 子查询扫描路径 (relation.h:1315)
 
 2. **连接路径 (Join Paths)**:
-   - NestPath: 嵌套循环连接路径
-   - MergePath: 归并连接路径
-   - HashPath: 哈希连接路径
+   - NestPath: 嵌套循环连接路径 (relation.h:1487, 即 `typedef JoinPath NestPath`, 无附加字段)
+   - MergePath: 归并连接路径 (relation.h:1546)
+   - HashPath: 哈希连接路径 (relation.h:1566)
 
 3. **修改路径 (Modification Paths)**:
-   - ModifyTablePath: 修改表路径 (INSERT/UPDATE/DELETE)
+   - T_ModifyTablePath 只是 nodes.h 中的 NodeTag 值; 修改表的实际结构体是 Plan 侧的 ModifyTable (plannodes.h:443), 原档案写的 ModifyTablePath 结构体在 6.0.0 树中不存在
 
 ### 28.2 IndexPath结构
 
 **源码分析**:
 
 ```cpp
-// src/include/nodes/relation.h
-// IndexPath: 索引扫描路径
+// src/include/nodes/relation.h:1217
+// IndexPath: 索引扫描路径 (6.0.0树实录)
+// 原档案写的 isjoininner / isjoinouter / is_bitmap 字段与重复的 indexclauses
+// ("参数化条件")在6.0.0树中均不存在; 参数化由基础 Path 的 param_info 表达。
 
 typedef struct IndexPath {
     Path        path;           // 基础Path结构
-    
-    // 索引信息
+
     IndexOptInfo* indexinfo;    // 索引优化信息
-    List*       indexclauses;   // 索引子句列表
-    List*       indexquals;     // 索引条件子句
-    List*       indexorderbys;  // 索引排序子句
-    
-    // 扫描方向
-    ScanDirection indexscandir; // 扫描方向 (ForwardScanDirection/BackwardScanDirection)
-    
-    // 索引扫描类型
-    bool        isjoininner;    // 是否作为内表连接
-    bool        isjoinouter;    // 是否作为外表连接
-    
-    // 参数化路径
-    List*       indexclauses;   // 参数化条件
-    
-    // 索引返回条件
-    List*       indexqualcols;  // 索引条件列
-    
-    // 位图扫描
-    bool        is_bitmap;      // 是否位图扫描
-    
+    List*       indexclauses;   // 索引子句列表 (RestrictInfo, 隐含AND语义)
+    List*       indexquals;     // 索引条件子句 (可下推到索引的实际条件)
+    List*       indexqualcols;  // 索引条件列 (与indexquals一一对应, 0基)
+    List*       indexorderbys;  // 索引排序子句 (amcanorderbyop索引)
+    List*       indexorderbycols;
+    int         rulesforindexgen;   // openGauss扩展: 记录命中的改写规则用于路径过滤
+    ScanDirection indexscandir; // 扫描方向 (Forward/Backward/NoMovement)
+    Cost        indextotalcost;     // 索引侧代价 (位图扫描复用)
+    Selectivity indexselectivity;   // 索引选择率 (位图扫描复用)
+    bool        is_ustore;          // openGauss扩展: UStore表
 } IndexPath;
 
-// IndexOptInfo结构
+// IndexOptInfo结构 (relation.h:899, 6.0.0树实录)
+// 原档案写的 relid(表OID)/indexopcos/amcanorder/amcanreturn/amcanbitmap 字段
+// 在6.0.0树中不存在, 实名分别是 RelOptInfo* rel(回链)/opcintype+sortopfamily/
+// sortopfamily系/canreturn/amhasgetbitmap; indpred 是 List* 不是 char*。
+
 typedef struct IndexOptInfo {
     NodeTag     type;
-    
-    // 索引基本信息
+
     Oid         indexoid;       // 索引OID
-    Oid         reltablespace;  // 表空间OID
-    Oid         relid;          // 表OID
-    
-    // 索引列信息
+    bool        ispartitionedindex; // openGauss扩展: 分区索引
+    Oid         partitionindex;
+    Oid         reltablespace;  // 表空间OID (索引的, 非表的)
+    RelOptInfo* rel;            // 回链到索引所属表的RelOptInfo
+
+    RelPageType pages;          // 索引页数 (非double)
+    double      tuples;         // 索引元组数
+
     int         ncolumns;       // 索引列数
-    int*        indexkeys;      // 索引键 (表列号)
+    int         nkeycolumns;
+    int*        indexkeys;      // 索引键 (表列号, 0=表达式列)
     Oid*        indexcollations;// 排序规则OID
     Oid*        opfamily;       // 操作符族OID
-    int*        indexopcos;     // 操作符OID
-    
-    // 索引类型
+    Oid*        opcintype;      // 操作符类输入类型OID
+    Oid*        sortopfamily;   // btree操作符族 (可排序时)
+    bool*       reverse_sort;
+    bool*       nulls_first;
     Oid         relam;          // 索引访问方法OID
-    char*       indpred;        // 索引谓词 (部分索引)
-    
-    // 统计信息
-    double      pages;          // 索引页数
-    double      tuples;         // 索引元组数
-    
-    // 唯一性
+
+    RegProcedure amcostestimate;
+
+    List*       indexprs;       // 表达式列的表达式
+    List*       indpred;        // 索引谓词 (部分索引, List*)
+
+    List*       indextlist;     // 索引目标列表
+
+    bool        isGlobal;       // openGauss扩展: 全局分区索引
+    bool        predOK;         // 谓词与查询匹配
     bool        unique;         // 是否唯一索引
     bool        immediate;      // 是否立即约束
-    
-    // 是否支持排序
-    bool        amcanorder;     // 访问方法是否支持有序扫描
-    
-    // 是否支持返回
-    bool        amcanreturn;    // 访问方法是否支持仅索引扫描
-    
-    // 是否支持位图扫描
-    bool        amcanbitmap;    // 访问方法是否支持位图扫描
-    
-    // 其他
-    List*       indextlist;     // 索引目标列表
-    
+    bool        hypothetical;
+    bool        canreturn;      // 是否支持仅索引扫描 (原档案写amcanreturn)
+    bool        amcanorderbyop;
+    bool        amoptionalkey;
+    bool        amsearcharray;
+    bool        amsearchnulls;
+    bool        amhasgettuple;
+    bool        amhasgetbitmap; // 是否支持位图扫描 (原档案写amcanbitmap)
+    List*       indrestrictinfo;
 } IndexOptInfo;
 ```
 
@@ -245,67 +203,53 @@ SELECT * FROM index_test WHERE name = 'John';
 **源码分析**:
 
 ```cpp
-// src/include/nodes/relation.h
-// JoinPath: 连接路径的基类
+// src/include/nodes/relation.h:1464
+// JoinPath: 连接路径的基类 (6.0.0树实录)
+// 原档案写的 outer_path / inner_path "旧字段"在6.0.0树中不存在。
 
 typedef struct JoinPath {
     Path        path;           // 基础Path结构
-    
-    // 连接类型
+
     JoinType    jointype;       // JOIN_INNER, JOIN_LEFT, JOIN_FULL, etc.
-    
-    // 外表和内表路径
+    bool        inner_unique;   // 内表每个外表元组至多匹配一条
+
     Path*       outerjoinpath;  // 外表路径
     Path*       innerjoinpath;  // 内表路径
-    
-    // 连接条件
-    List*       joinrestrictinfo;// 连接限制信息
-    
-    // 其他
-    Path*       outer_path;     // 外表路径 (旧字段,保留兼容)
-    Path*       inner_path;     // 内表路径
-    
+
+    List*       joinrestrictinfo;// 连接限制信息 (RestrictInfo)
+
+    int         skewoptimize;   // 倾斜优化标记 (openGauss扩展, int非bool)
 } JoinPath;
 
-// NestPath: 嵌套循环连接路径
-typedef struct NestPath {
-    JoinPath    jpath;          // 基础JoinPath结构
-    
-    // 内表路径 (参数化)
-    Path*       inner_path;     // 可能是参数化路径
-    
-    // 其他
-    List*       join_clause;    // 连接子句
-    
-} NestPath;
+// NestPath: 嵌套循环连接路径 (relation.h:1487)
+// 6.0.0树实录: typedef JoinPath NestPath; 原档案写的附加字段
+// inner_path / join_clause 不存在, 嵌套循环无需特殊字段。
 
-// MergePath: 归并连接路径
+// MergePath: 归并连接路径 (relation.h:1546, 6.0.0树实录)
+// 原档案写的 mergeclauses / outer_pathkeys / inner_pathkeys 字段名
+// 在6.0.0树中不存在, 实名为 path_mergeclauses / outersortkeys / innersortkeys。
 typedef struct MergePath {
-    JoinPath    jpath;          // 基础JoinPath结构
-    
-    // 归并子句
-    List*       mergeclauses;   // 归并子句
-    List*       outer_pathkeys; // 外表路径键
-    List*       inner_pathkeys; // 内表路径键
-    
-    // 排序标记
-    bool        skip_mark_restore; // 是否跳过标记恢复
-    
+    JoinPath    jpath;
+    List*       path_mergeclauses;  // 归并子句
+    List*       outersortkeys;      // 外表显式排序键 (NIL=已有序)
+    List*       innersortkeys;      // 内表显式排序键 (NIL=已有序)
+    bool        skip_mark_restore;  // 是否跳过标记恢复
+    bool        materialize_inner;  // 内表是否加Materialize
+    OpMemInfo   outer_mem_info;     // openGauss扩展: 外表排序内存信息
+    OpMemInfo   inner_mem_info;
+    OpMemInfo   mat_mem_info;
 } MergePath;
 
-// HashPath: 哈希连接路径
+// HashPath: 哈希连接路径 (relation.h:1566, 6.0.0树实录)
+// 原档案写的 hashclauses / inner_path / skewable 字段在6.0.0树中不存在:
+// 哈希子句实名 path_hashclauses, 倾斜优化挂在JoinPath.skewoptimize,
+// 内表路径即基础结构的 innerjoinpath。
 typedef struct HashPath {
-    JoinPath    jpath;          // 基础JoinPath结构
-    
-    // 哈希子句
-    List*       hashclauses;    // 哈希子句
-    
-    // 哈希表信息
-    Path*       inner_path;     // 内表路径 (用于构建哈希表)
-    
-    // 其他
-    bool        skewable;       // 是否倾斜优化
-    
+    JoinPath    jpath;
+    List*       path_hashclauses;   // 哈希子句
+    int         num_batches;        // 预期批数
+    OpMemInfo   mem_info;           // openGauss扩展: 哈希表内存信息
+    double      joinRows;
 } HashPath;
 ```
 
@@ -402,15 +346,18 @@ JOIN departments d ON e.dept_id = d.dept_id;
 **源码分析**:
 
 ```cpp
-// src/gausskernel/optimizer/path/allpaths.cpp
-// add_base_rels_to_query函数
+// 6.0.0树实锚: src/gausskernel/optimizer/plan/initsplan.cpp:77
+// 原档案写该函数在 allpaths.cpp, 6.0.0树中实为 plan/initsplan.cpp
+// add_base_rels_to_query函数 (骨架与原档案一致, 补NULL分支)
 
 void add_base_rels_to_query(PlannerInfo* root, Node* jtnode)
 {
+    if (jtnode == NULL)
+        return;
     if (IsA(jtnode, RangeTblRef)) {
         // 基础关系
         int varno = ((RangeTblRef*) jtnode)->rtindex;
-        RelOptInfo* rel = build_simple_rel(root, varno, RELOPT_BASEREL);
+        (void)build_simple_rel(root, varno, RELOPT_BASEREL);
     }
     else if (IsA(jtnode, FromExpr)) {
         // FROM表达式
@@ -427,51 +374,51 @@ void add_base_rels_to_query(PlannerInfo* root, Node* jtnode)
     }
 }
 
-// build_simple_rel函数
+// build_simple_rel函数 (6.0.0树实锚: src/gausskernel/optimizer/util/relnode.cpp:172)
+// 原档案写该函数在 allpaths.cpp 且为三参数; 6.0.0树中实为 relnode.cpp,
+// 多一个 Bitmapset* parent 参数。真实骨架:
 RelOptInfo* build_simple_rel(
     PlannerInfo* root,
     int relid,
-    RelOptKind reloptkind)
+    RelOptKind reloptkind,
+    Bitmapset* parent)
 {
-    // 创建RelOptInfo
+    // simple_rel_array 在查询初始化时按 simple_rel_array_size 统一分配,
+    // 这里只做越界断言与重复创建报错, 不再动态扩容
+    RangeTblEntry* rte = root->simple_rte_array[relid];
+
     RelOptInfo* rel = makeNode(RelOptInfo);
     rel->reloptkind = reloptkind;
+    rel->relids = bms_make_singleton(relid);
     rel->relid = relid;
-    
-    // 获取RangeTblEntry
-    RangeTblEntry* rte = planner_rt_fetch(relid, root);
-    
-    // 设置关系信息
-    if (rte->rtekind == RTE_RELATION) {
-        rel->reltablespace = rte->reltablespace;
-        rel->relid = rte->relid;
-        rel->rtekind = rte->rtekind;
-    }
-    
-    // 添加到rel数组
+    rel->rtekind = rte->rtekind;
+    rel->pruning_result = NULL;   // 分区裁剪结果 (openGauss扩展)
+    rel->partItrs = -1;
+
     root->simple_rel_array[relid] = rel;
-    root->simple_rel_array_size = Max(root->simple_rel_array_size, relid + 1);
-    
     return rel;
 }
 
-// src/gausskernel/optimizer/path/allpaths.cpp
-// make_rel_from_joinlist函数
-
-void make_rel_from_joinlist(PlannerInfo* root, List* joinlist)
+// make_rel_from_joinlist函数 (6.0.0树实锚: allpaths.cpp:3149, static)
+// 原档案写的"for循环逐层调join_search_one_level"骨架与树不符:
+// 真实实现是先递归joinlist收集initial_rels, 再按geqo_threshold二选一:
+static RelOptInfo* make_rel_from_joinlist(PlannerInfo* root, List* joinlist)
 {
-    int         levels_needed = list_length(joinlist);
-    int         lev;
-    RelOptInfo* rel = NULL;
-    
-    // 递归生成关系
-    for (lev = 1; lev <= levels_needed; lev++) {
-        // 生成N表关系的路径
-        join_search_one_level(root, lev);
-        
-        // 应用约束排除
-        apply_join_restriction(root);
+    levels_needed = list_length(joinlist);
+
+    foreach (jl, joinlist) {
+        // RangeTblRef → find_base_rel; 子List → 递归本函数; 结果收进 initial_rels
     }
+
+    if (levels_needed == 1)
+        return (RelOptInfo*)linitial(initial_rels);
+
+    root->initial_rels = initial_rels;
+    if (u_sess->attr.attr_sql.enable_geqo && levels_needed >= u_sess->attr.attr_sql.geqo_threshold)
+        return geqo(root, levels_needed, initial_rels);
+    else
+        return standard_join_search(root, levels_needed, initial_rels);
+    // 逐层枚举在 standard_join_search (allpaths.cpp:3244) 内部进行
 }
 ```
 
@@ -480,25 +427,25 @@ void make_rel_from_joinlist(PlannerInfo* root, List* joinlist)
 **源码分析**:
 
 ```cpp
-// src/gausskernel/optimizer/path/indxpath.cpp
-// create_index_paths函数
+// 6.0.0树实锚: src/gausskernel/optimizer/path/indxpath.cpp:209
+// create_index_paths函数 (原档案写的 consider_indexed_clauses /
+// consider_index_only_scan 两个函数在6.0.0树中不存在, 真实骨架如下)
 
 void create_index_paths(PlannerInfo* root, RelOptInfo* rel)
 {
     // 遍历所有索引
     foreach(lc, rel->indexlist) {
         IndexOptInfo* index = (IndexOptInfo*) lfirst(lc);
-        
-        // 1. 考虑普通索引扫描
-        consider_indexed_clauses(root, rel, index, clause_groups);
-        
-        // 2. 考虑位图索引扫描
-        consider_index_join_clauses(root, rel, index, clause_groups);
-        
-        // 3. 考虑仅索引扫描
-        if (index->amcanreturn) {
-            consider_index_only_scan(root, rel, index);
-        }
+
+        // 1. 关系条件归类到索引列 (indxpath.cpp:146 match_clauses_to_index)
+        match_clauses_to_index(index, rel->baserestrictinfo, &rclauseset);
+
+        // 2. 普通IndexPath + 仅索引扫描判定都在 get_index_paths 内
+        //    (indxpath.cpp:748 → build_index_paths:897 → create_index_path)
+        get_index_paths(root, rel, index, &rclauseset, &bitindexpaths);
+
+        // 3. JOIN参数化/位图连接路径 (indxpath.cpp:478)
+        consider_index_join_clauses(root, rel, index, &rclauseset, &jclauseset, &eclauseset, &bitjoinpaths);
     }
 
     // 每个索引能生成多少条路径取决于:
@@ -509,7 +456,7 @@ void create_index_paths(PlannerInfo* root, RelOptInfo* rel)
 }
 ```
 
-真实源码 (indxpath.cpp / create_index_paths) 的骨架与上面一致, 只是拆得更细: `match_clauses_to_index` 先把关系条件按索引列归类, `get_index_paths` → `build_index_paths` 拼出普通IndexPath并调 `create_index_path` 定稿; 仅索引扫描的可行性判定在 `check_index_only` (要求目标列全部包含在索引中且无需回表取可见性); JOIN参数化路径由 `consider_index_join_clauses` 处理。
+真实源码 (indxpath.cpp / create_index_paths, indxpath.cpp:209) 的骨架与上面一致: `match_clauses_to_index` (indxpath.cpp:146声明, 归类条件) 先把关系条件按索引列归类, `get_index_paths` (indxpath.cpp:748) → `build_index_paths` (indxpath.cpp:897) 拼出普通IndexPath并调 `create_index_path` 定稿 (实现在 pathnode.cpp:2357, 不在 indxpath.cpp); 仅索引扫描的可行性判定在 `check_index_only` (indxpath.cpp:2013)。原档案写判定条件是"目标列全部包含在索引中且无需回表取可见性", 6.0.0 树实为三个条件: enable_indexonlyscan 开启(或hint指定, indxpath.cpp:2022)、`index->canreturn` 为真、reltarget 与 baserestrictinfo 涉及的列全部包含在索引列中 (indxpath.cpp:2047-2071); 可见性占比不影响可行性判定, 只在代价估算中体现。JOIN参数化路径由 `consider_index_join_clauses` (indxpath.cpp:478) 处理。
 
 ### 29.3 add_path与路径竞争规则
 
@@ -518,8 +465,10 @@ void create_index_paths(PlannerInfo* root, RelOptInfo* rel)
 **源码分析**:
 
 ```cpp
-// src/gausskernel/optimizer/util/pathnode.cpp
-// 函数: add_path
+// 6.0.0树实锚: src/gausskernel/optimizer/util/pathnode.cpp:1607
+// 函数: add_path (compare_path_costs_fuzzily 在 pathnode.cpp:468;
+// FUZZY_FACTOR=1.01 与 SMALL_FUZZY_FACTOR=1.0000000001 定义在
+// src/include/optimizer/pathnode.h:24-25)
 
 void add_path(PlannerInfo* root, RelOptInfo* parent_rel, Path* new_path)
 {
@@ -527,39 +476,47 @@ void add_path(PlannerInfo* root, RelOptInfo* parent_rel, Path* new_path)
 
     // 对每条旧路径做四个维度的比较:
     for (每条old_path) {
-        // 维度1: 代价 (模糊比较, 容差1%)
+        // 维度1: 代价 (模糊比较, 容差1%) (pathnode.cpp:1680)
         // FUZZY_FACTOR = 1.01: 代价差在1%以内视为"相等"
         // 目的: 抑制浮点舍入导致的计划抖动
         costcmp = compare_path_costs_fuzzily(new_path, old_path, FUZZY_FACTOR);
 
         // 维度2: pathkeys (排序序)
         // 注意: 参数化路径视为无pathkeys (param_info != NULL → NIL)
-        keyscmp = compare_pathkeys(new_path->pathkeys, old_path->pathkeys);
+        // (pathnode.cpp:1656 new_path侧 / :1677 old_path侧)
+        keyscmp = compare_pathkeys(new_path_pathkeys, old_path_pathkeys);
 
-        // 维度3: 参数化范围 (需要外部提供哪些表的信息)
-        outercmp = bms_subset_compare(new_path的req_outer, old_path的req_outer);
+        // 维度3: 参数化范围 (需要外部提供哪些表的信息) (pathnode.cpp:1691)
+        outercmp = bms_subset_compare(PATH_REQ_OUTER(new_path), PATH_REQ_OUTER(old_path));
 
         // 维度4: 行数估计
         // (选择率不同→rows不同, 行数是最后的决胜维度)
 
         // 支配规则:
-        // ① 代价模糊相等:
+        // ① 代价模糊相等 (COSTS_EQUAL, pathnode.cpp:1693):
         //    pathkeys/参数化/rows全面不差 → 淘汰对方
-        // ② 新路径代价更优:
+        // ② 新路径代价更优 (COSTS_BETTER1, pathnode.cpp:1745):
         //    只要pathkeys不更差、参数化不更宽、rows不更多 → 淘汰旧路径
-        // ③ 新路径代价更差:
+        // ③ 新路径代价更差 (COSTS_BETTER2, pathnode.cpp:1753):
         //    对称地, 旧路径支配新路径 → 新路径被拒收
-        // ④ 四个维度完全打平:
+        // ④ 四个维度完全打平 (pathnode.cpp:1732):
         //    用极小容差SMALL_FUZZY_FACTOR(1.0000000001)决胜,
         //    仍平则保留旧路径 (保证平台间计划稳定)
     }
 
     // 收留的新路径按total_cost升序插入pathlist (代价最低的永远在队首)
+    // (pathnode.cpp:1835 insert_after / :1866 lcons)
     // openGauss/VastBase特有:
     // - AddPathPreCheck: 建路径前先做预检, 明显没戏的直接不建
-    // - hint: set_hint_value/set_index_hint_value, hint指定路径优先保留
+    //   (pathnode.cpp:1505定义, :1623调用; 建前预检的姊妹函数是
+    //   add_path_precheck, pathnode.cpp:1901)
+    // - hint: set_hint_value/set_index_hint_value (pathnode.cpp:1629-1637),
+    //   hint指定路径优先保留; 插入位次还比较 hint_value (pathnode.cpp:1836)
     // - plan_mode_seed != OPTIMIZE_PLAN时(随机计划模式)不做竞争直接插入
+    //   (pathnode.cpp:1650-1653)
     // - 流计划模式下分布键不同的路径都保留, 不互相淘汰
+    //   (pathnode.cpp:1786-1801 equal_distributekey判定, :1843-1851
+    //   eq_diskey为假时既不淘汰旧路径也强制收留新路径)
 }
 ```
 
@@ -586,14 +543,14 @@ SELECT * FROM index_test ORDER BY name LIMIT 10;
 **竞争的收口: set_cheapest**:
 
 ```text
-每个RelOptInfo的pathlist稳定后, set_cheapest (pathnode.cpp) 选出:
+每个RelOptInfo的pathlist稳定后, set_cheapest (pathnode.cpp:602) 选出:
 - cheapest_startup_path: 启动代价最低 (LIMIT/EXISTS类查询优先)
 - cheapest_total_path:   总代价最低 (常规选择)
 上层JOIN枚举只拿这两条(及参数化路径)参与组合,
 所以add_path裁剪的质量直接决定整个搜索的质量
 ```
 
-与JOIN搜索的衔接: standard_join_search (allpaths.cpp) 逐层调join_search_one_level → make_join_rel → add_paths_to_joinrel (joinpath.cpp), 每个joinrel的pathlist都靠add_path收敛 — 全链路是同一套竞争规则。
+与JOIN搜索的衔接: standard_join_search (allpaths.cpp:3244) 逐层调join_search_one_level (joinrels.cpp:55) → make_join_rel (joinrels.cpp:555) → add_paths_to_joinrel (joinpath.cpp:121), 每个joinrel的pathlist都靠add_path收敛 — 全链路是同一套竞争规则。
 
 ---
 
@@ -610,10 +567,12 @@ SELECT * FROM index_test ORDER BY name LIMIT 10;
 
 ## 版本注记
 
+- 已逐项源码对账（2026-11-30）：核 24 条，修正 15 处（28.1 Path 结构体不实字段与"PathType枚举"、28.2 IndexPath/IndexOptInfo 不实字段、28.3 JoinPath/NestPath/MergePath/HashPath 字段名、29.1 add_base_rels_to_query 与 build_simple_rel 位置及签名、make_rel_from_joinlist 主体、29.2 create_index_paths 伪码与 check_index_only 判定条件、create_index_path 实际位置），其余断言全部核实为真并补行级锚。
+
 - 2026-11-05 断尾补齐: 本篇原文在500行处截断(截于29.2节create_index_paths代码块中间一行未写完), 本次顺接补完该代码块并收尾29.2节, 按第29章脉络补写29.3节"add_path与路径竞争规则"。
 - 原目录第30节(Plan节点创建)、第31节(执行计划生成完整流程)的原文未随截断保留, 不虚构重建; 29.3结尾以一段文字带过与JOIN搜索链路的衔接。
 
 ## 来源
 
-- 源码基线: openGauss-server-v6.0.0。本篇引用: src/gausskernel/optimizer/util/pathnode.cpp(add_path / add_path_precheck / compare_path_costs / compare_path_costs_fuzzily / set_cheapest), src/include/optimizer/pathnode.h(FUZZY_FACTOR=1.01 / SMALL_FUZZY_FACTOR), src/gausskernel/optimizer/path/indxpath.cpp(create_index_paths / match_clauses_to_index / get_index_paths / build_index_paths / create_index_path / check_index_only / consider_index_join_clauses), src/gausskernel/optimizer/path/allpaths.cpp(add_base_rels_to_query / make_rel_from_joinlist / standard_join_search), src/gausskernel/optimizer/path/joinrels.cpp(join_search_one_level / make_join_rel), src/gausskernel/optimizer/path/joinpath.cpp(add_paths_to_joinrel)。
+- 源码基线: openGauss-server-v6.0.0。本篇引用: src/gausskernel/optimizer/util/pathnode.cpp(add_path:1607 / AddPathPreCheck:1505 / add_path_precheck:1901 / compare_path_costs_fuzzily:468 / set_cheapest:602 / create_index_path:2357), src/include/optimizer/pathnode.h(FUZZY_FACTOR=1.01:24 / SMALL_FUZZY_FACTOR=1.0000000001:25), src/gausskernel/optimizer/path/indxpath.cpp(create_index_paths:209 / match_clauses_to_index:146 / get_index_paths:748 / build_index_paths:897 / check_index_only:2013 / consider_index_join_clauses:478), src/gausskernel/optimizer/plan/initsplan.cpp(add_base_rels_to_query:77), src/gausskernel/optimizer/util/relnode.cpp(build_simple_rel:172), src/gausskernel/optimizer/path/allpaths.cpp(make_rel_from_joinlist:3149 / standard_join_search:3244), src/gausskernel/optimizer/path/joinrels.cpp(join_search_one_level:55 / make_join_rel:555), src/gausskernel/optimizer/path/joinpath.cpp(add_paths_to_joinrel:121), src/include/nodes/relation.h(Path:1128 / IndexOptInfo:899 / IndexPath:1217 / JoinPath:1464 / NestPath:1487 / MergePath:1546 / HashPath:1566)。
 - 本篇原文: 2026-04 学习档案(VastBase/openGauss Path生成与Plan创建超详细深度分析)。

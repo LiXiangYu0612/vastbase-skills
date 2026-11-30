@@ -131,8 +131,8 @@ DDL（改列类型、加/删列作用于 SELECT * 或目标列）、视图重定
   source=default；PREPARE→ALTER TABLE 改列类型→EXECUTE 复现
   "cached plan must not change result type"（默认路径）。off 路径未实测（须重启），源码定论
 - PBE 参数全景+瀑布实证（2026-11-03）：9 参数 pg_settings 全景；三 reason 码 env-T 实证——
-  默认瀑布 5×"First 5 times using CPlan"→"GPlan's cost is less than 10%…"（六次切换实锤）、
-  pbe_optimization=on 首次执行即 "Using pbe optimization"（集中式退化实锤）、
+  默认瀑布 5×"First 5 times using CPlan"→"GPlan's cost is less than 10%…"（六次切换实证）、
+  pbe_optimization=on 首次执行即 "Using pbe optimization"（集中式退化实证）、
   force_custom_plan→"Settings force the decision"；观测配方定型 client_min_messages=debug2。
   ★env-T 配置文件 enable_pbe_optimization=on（与标准基线 off 相反）——env-T 上绑定参数语句
   默认全 generic，任何计划类测试前先核该参数；opfusion 族细节见 `opfusion.md`

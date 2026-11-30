@@ -513,10 +513,10 @@ COMMIT;
 -- - xmax: 删除/更新该版本的事务ID
 --   (UPDATE = 旧版本标记xmax + 插入新版本)
 --
--- 可见性判断入口: heapam_visibility.cpp HeapTupleSatisfiesMVCC函数
+-- 可见性判断入口: heapam_visibility.cpp:1026 HeapTupleSatisfiesMVCC函数
 
 -- 3. 快照从哪里来
--- snapmgr.cpp GetTransactionSnapshot函数:
+-- snapmgr.cpp:471 GetTransactionSnapshot函数:
 -- - READ COMMITTED: 每条语句重新获取快照
 -- - REPEATABLE READ: 事务内首条语句的快照一直用到事务结束
 
@@ -551,8 +551,8 @@ SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ;
 **GUC注册(源码分析)**:
 
 ```cpp
-// src/common/backend/utils/misc/guc.cpp
-// default_transaction_isolation注册项 (真实源码节选)
+// src/common/backend/utils/misc/guc.cpp:4365-4375
+// default_transaction_isolation注册项 (真实源码节选,已对账6.0.0树)
 
 {{"default_transaction_isolation",
     PGC_USERSET,
@@ -567,21 +567,22 @@ SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ;
     NULL,
     NULL},
 
-// 同文件 isolation_level_options枚举:
+// 同文件 isolation_level_options枚举 (guc.cpp:796-800):
 // {"serializable", XACT_SERIALIZABLE}
 // {"repeatable read", XACT_REPEATABLE_READ}
 // {"read committed", XACT_READ_COMMITTED}
 // {"read uncommitted", XACT_READ_UNCOMMITTED}
 
-// check_default_transaction_isolation钩子:
-// 仅在DMS+DSS存储模式下拒绝非READ COMMITTED,其余场景放行
+// check_default_transaction_isolation钩子 (guc.cpp:11646-11654):
+// 仅在DMS+DSS存储模式下拒绝非READ COMMITTED(ENABLE_DMS定义见
+// src/include/ddes/dms/ss_common_attr.h:41),其余场景放行
 ```
 
 **快照获取逻辑**:
 
 ```cpp
-// src/common/backend/utils/time/snapmgr.cpp
-// GetTransactionSnapshot函数 (真实源码节选)
+// src/common/backend/utils/time/snapmgr.cpp:471
+// GetTransactionSnapshot函数 (真实源码节选,已对账6.0.0树)
 
 Snapshot GetTransactionSnapshot(bool force_local_snapshot)
 {
@@ -603,6 +604,11 @@ Snapshot GetTransactionSnapshot(bool force_local_snapshot)
 }
 ```
 
+> 修正说明: 上方节选为教学简化。6.0.0 树中 SERIALIZABLE 走独立路径
+> `GetSerializableTransactionSnapshot`(snapmgr.cpp:495-502),RR 才直接
+> `GetSnapshotData(CurrentSnapshotData, false)`(snapmgr.cpp:504)再 CopySnapshot;
+> 事务级快照还需 `regd_count++` 登记(snapmgr.cpp:511-513)。
+
 **与优化器的交互**:
 
 ```sql
@@ -623,13 +629,13 @@ Snapshot GetTransactionSnapshot(bool force_local_snapshot)
 
 | 参数 | 默认值 | 作用 | 源码锚点 |
 |------|--------|------|----------|
-| max_connections | 200 | 最大并发连接数(重启生效) | guc_network.cpp(GUC注册) |
-| default_transaction_isolation | read committed | 新事务默认隔离级别 | guc.cpp(GUC注册) |
-| session_timeout | 600s | 空闲会话超时自动断开,0为关闭 | guc.cpp(GUC注册) |
-| deadlock_timeout | 1s | 死锁检测周期 | guc.cpp(GUC注册) |
-| work_mem | 64MB | 单个排序/哈希工作区内存上限 | guc_memory.cpp(GUC注册) |
+| max_connections | 200 | 最大并发连接数(重启生效,PGC_POSTMASTER) | guc/guc_network.cpp:423(GUC注册) |
+| default_transaction_isolation | read committed | 新事务默认隔离级别 | guc.cpp:4365(GUC注册) |
+| session_timeout | 600s | 空闲会话超时自动断开,0为关闭 | guc.cpp:2332(GUC注册) |
+| deadlock_timeout | 1s | 死锁检测周期 | guc/guc_storage.cpp:1585(GUC注册,默认1000ms) |
+| work_mem | 64MB | 单个排序/哈希工作区内存上限 | guc/guc_memory.cpp:386(GUC注册,默认64*1024KB) |
 
-> 注: 原文39.2节示例中的 `SET lock_timeout = '5s';` 在 openGauss 6.0.0 的GUC注册表中未见同名参数(⚓待锚),现场使用前先以 `SHOW lock_timeout;` 验证所支持版本。
+> 注(已对账): 原文39.2节示例中的 `SET lock_timeout = '5s';` 经 6.0.0 全树检索确认无同名GUC注册;相近能力参数为 `lockwait_timeout`(单次锁获取等待上限,默认1200000ms,guc_storage.cpp:1600)与 `update_lockwait_timeout`,语句级超时用 `statement_timeout`。现场使用前先以 `SHOW lockwait_timeout;` 确认可用。
 
 ---
 
@@ -645,11 +651,13 @@ Snapshot GetTransactionSnapshot(bool force_local_snapshot)
 
 ## 版本注记
 
+- 已逐项源码对账（2026-11-30）：核 13 条，修正 4 处，未决 1 项。修正清单：① GetTransactionSnapshot 节选补 SERIALIZABLE 独立路径与 regd_count 登记说明；② 速查表 deadlock_timeout 注册位置由 guc.cpp 改为 guc/guc_storage.cpp:1585；③ lock_timeout 待锚项已结案——全树检索确认无同名GUC，改述为 lockwait_timeout/statement_timeout；④ 来源行 deadlock_timeout 归属同步修正。未决：pg_statistic 读取所用快照策略的具体代码位置仍标 ⚓待锚。
+
 - 2026-11-05 断尾补齐,原文 500 行截断(残卷实际499行)。原文截断于39.3节MVCC示例SQL块中("-- 仍然看到旧数据 (快照隔离)"处);本次补完MVCC示例(版本链/快照来源/性能影响),并顺势补写39.4隔离级别与优化器交互、高并发参数速查表。
 - 原文头部"继续前序文档..."占位行一并清理,改为与系列文档一致的版本/聚焦说明。
 - 源码引用一律为 文件名+函数名,基于 openGauss-server-v6.0.0 源码树逐项核对;未核实处标注⚓待锚。
 
 ## 来源
 
-- 源码基线: openGauss-server-v6.0.0 — src/common/backend/utils/misc/guc.cpp(default_transaction_isolation注册、isolation_level_options、check_default_transaction_isolation、session_timeout、deadlock_timeout)、src/common/backend/utils/misc/guc/guc_network.cpp(max_connections)、src/common/backend/utils/misc/guc/guc_memory.cpp(work_mem)、src/common/backend/utils/time/snapmgr.cpp(GetTransactionSnapshot)、src/gausskernel/storage/access/heap/heapam_visibility.cpp(HeapTupleSatisfiesMVCC)
+- 源码基线: openGauss-server-v6.0.0 — src/common/backend/utils/misc/guc.cpp:4365(default_transaction_isolation注册)、guc.cpp:796(isolation_level_options)、guc.cpp:11646(check_default_transaction_isolation)、guc.cpp:2332(session_timeout)、src/common/backend/utils/misc/guc/guc_network.cpp:423(max_connections)、src/common/backend/utils/misc/guc/guc_storage.cpp:1585(deadlock_timeout/lockwait_timeout)、src/common/backend/utils/misc/guc/guc_memory.cpp:386(work_mem)、src/common/backend/utils/time/snapmgr.cpp:471(GetTransactionSnapshot)、src/gausskernel/storage/access/heap/heapam_visibility.cpp:1026(HeapTupleSatisfiesMVCC)
 - 原文 2026-04 学习档案(优化器系列最终部分,500行截断版)

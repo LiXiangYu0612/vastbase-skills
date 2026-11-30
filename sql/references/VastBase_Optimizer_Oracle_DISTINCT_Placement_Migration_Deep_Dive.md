@@ -892,3 +892,7 @@ WHERE a.filter = 'value'
 - VastBase_Optimizer_Oracle_GROUP_BY_Placement_Migration_Deep_Dive.md
 - VastBase_Optimizer_Oracle_DISTINCT_AGGREGATE_Transformation_Deep_Dive.md
 - VastBase_Optimizer_Oracle_Query_Transformation_Migration_Guide.md
+
+## 版本注记
+
+- **源码对账状态（2026-11-30 全库审计）**：已逐项源码对账（2026-11-30，基线 openGauss-server-v6.0.0）：通读全文，本篇为纯 SQL 手工改写指南，不含源码级断言（无 GUC 名、无 rewrite_rule/sql_beta_feature 位、无 planner/transform 函数引用），故核 0 条、修正 0 处、无未决项；不适用补锚。文内 HashAggregate/Hash Join 等均为执行计划节点名，属计划判读层面，不属源码断言。

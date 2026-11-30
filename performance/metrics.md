@@ -44,7 +44,7 @@ VastBase 时间模型未区分前后台，直接套用传统 AWR 判读会系统
      这部分时间只进 DB Time、不进事件榜（样本：CPU 3.27%、事件合计 1.27%、
      时间模型各阶段 23.7%，余 76% 无归属 —— 不是记账错，是网络侧无埋点）
   4. 只有"CPU_TIME ↔ OS busy 也对不上"时才怀疑 DB Time 本身
-     （CPU_TIME 来自 `getCpuTime()` 实测，与 OS busy×核数 对得上就说明它真）
+     （CPU_TIME 来自 `getCpuTime()`（pgstat.cpp:8197）实测，与 OS busy×核数 对得上就说明它真）
 - negative delta WARNING 行出现（计数器回卷：重启/instr_unique_sql_count 重置）
   ⇒ 相应 Δ 作废
 
@@ -54,17 +54,18 @@ VastBase 时间模型未区分前后台，直接套用传统 AWR 判读会系统
 
 - 开表：`postgres.cpp PostgresMain` 主循环在 `ReadCommand()` 返回**之后**才调
   `timeInfoRecordStart()`（:8975），命令结束 `timeInfoRecordEnd()`（:8809/:8868）；
-  `og_record_time.cpp start_first_record_opt()` 幂等，首条命令才真正开表
+  `og_record_time.cpp start_first_record_opt()`（og_record_time.cpp:643）幂等，首条命令才真正开表
 - 汇总：会话级数组经 `pgstat.cpp update_sql_state()` 累加到 `mySessionTimeEntry`
   （:8414），会话登出并入 `gInstanceTimeInfo`（:8297）；实例值 = 活跃会话条目 +
   已登出累积（`getInstanceTimeStatus` :8455）
 - **不在 DB Time 内**：线程/进程派生、StartupPacket 与认证、InitPostgres 与
   catalog 预载（都在首次 `ReadCommand()` 之前）；两次命令之间的空闲；
   **客户端侧排队（RECV-Q / accept backlog 里的连接，还没被 backend 读到）**；
-  会话退出清理（`sinvaladt.cpp CleanupWorkSessionInvalidation`）
+  会话退出清理（`sinvaladt.cpp CleanupWorkSessionInvalidation`，sinvaladt.cpp:487）
 - **在 DB Time 内但没有等待事件标签**：命令处理中的结果集发送/`write()` 阻塞
   （客户端消费慢、接收窗口满时 backend 会阻塞在 socket 写上；`NET_SEND_TIME`
-  需 `enable_record_nettime`+驱动支持才计）。这是"高 AAS + 低 CPU + 低事件占比"
+  在发送点计时（be-secure.cpp:569-574），`enable_record_nettime`+驱动支持门控
+  （pgstat.cpp:8378）才计）。这是"高 AAS + 低 CPU + 低事件占比"
   最常见的组合来源
 - 三条推论：
   1. **连接风暴不抬 DB Time**——被准入闸拒绝的连接全程 0，成功建立的会话其初始化
@@ -198,16 +199,16 @@ OS 异常先在方向 A 落 DB 侧影，DB 异常先在方向 B 去 OS 侧查证
 |------|------|------|
 | logical reads | blks_hit+blks_read | 高而 physical 低=正常热数据 |
 | physical reads | 磁盘读 | 命中率+iowait+IO 事件三角 |
-| rows returned/fetched | returned=顺扫读出、fetched=索引取得（pgstat 语义） | return>>fetch → 顺扫主导，配 SQL 榜找全扫者 |
+| rows returned/fetched | returned=顺扫读出、fetched=索引取得（pgstat 语义：pgstat_count_heap_getnext/fetch 计数宏，pgstat.h:2152/:2157） | return>>fetch → 顺扫主导，配 SQL 榜找全扫者 |
 | rows ins/upd/del | DML 行 | WAL 速率、dead tuples |
 | commits/rollbacks | 事务速率 | 回滚率>5% 配 logrpt；高频+log sync 等待=小事务风暴 |
 | SQL calls | statement.n_calls=QPS | |
 | deadlocks/conflicts | 死锁/恢复冲突 | >0 必查 logrpt 死锁详情 |
-| temp bytes | 临时文件写 | >0 即落盘；口径：SQL 榜的 spill 只含 Sort+HashJoin |
+| temp bytes | 临时文件写 | >0 即落盘；口径：SQL 榜的 spill 只含 Sort+HashJoin（内核只累加 sort/hash 两路 spill，instr_unique_sql.cpp:405-426） |
 | WAL written | xlog insert LSN 位移 | MB/s 级=写风暴 |
 | WAL write time(ms) | redo 写耗时 | writetim/phywrts=WAL 平均写延迟 |
 | pagewriter flushed | 端点合成（dbstart 一致才有效） | 刷脏总量 |
-| read/write iops·data | get_local_rel_iostat 内核直采 | **与 OS disk 表对账：库侧<<OS 侧 ⇒ 库外进程在读写** |
+| read/write iops·data | get_local_rel_iostat（pgstatfuncs.cpp:9476）内核直采 | **与 OS disk 表对账：库侧<<OS 侧 ⇒ 库外进程在读写** |
 
 ## Cache Hit Ratio
 
@@ -220,7 +221,8 @@ OS 异常先在方向 A 落 DB 侧影，DB 异常先在方向 B 去 OS 侧查证
   （VastBase 总封顶，超限报错）/wal_buffers/cstore_buffers/segment_buffers/temp_buffers/local_syscache_threshold
 - Shared Context Δ 持续增长不回落=泄漏嫌疑（点名上下文）
 - Session Context 已按族归并（Hash_4728…→Hash 族；内核每个计划节点一个
-  `<NodeTag>_<tid>` 上下文，SIRW=ShareInputScan，PL/pgSQL 按函数）
+  `<NodeTag>_<tid>` 上下文（命名点 execProcnode.cpp:524，`<NodeTag>_<pid>`），
+  SIRW=ShareInputScan（nodeShareInputScan.cpp:471），PL/pgSQL 按函数）
 - Max Session Memory Sample：直接给会话（client_info）/Top3 上下文/unique_sql_id
 
 ## Replication
@@ -234,8 +236,9 @@ OS 异常先在方向 A 落 DB 侧影，DB 异常先在方向 B 去 OS 侧查证
 
 - Class：LWLOCK_EVENT（轻锁）/ IO_EVENT（真 IO+少数计数型）/ LOCK_EVENT（行锁表锁）/
   **STATUS（执行阶段标记，不是等待——例外：wait wal sync / wait transaction sync /
-  wait data sync 是真实等待，见 `../internals/commit-sync-events.md`）**
-- 高频 avg≈0 → 计数型嫌疑（BufHashTableSearch=每次 BufferAlloc 记一次，
+  wait data sync 是真实等待（三状态登记处 wait_event_info.cpp:50-52），
+  见 `../internals/commit-sync-events.md`）**
+- 高频 avg≈0 → 计数型嫌疑（BufHashTableSearch=每次 BufferAlloc 记一次（bufmgr.cpp:3006），
   waits≈逻辑块访问次数；占比再高也是"访问量"镜像，不是卡锁）。识别法与
   完整机制见 `wait-events.md`
 
@@ -243,7 +246,9 @@ OS 异常先在方向 A 落 DB 侧影，DB 异常先在方向 B 去 OS 侧查证
 
 - 长事务三宗罪：卡 vacuum、放大锁、保持快照；最老事务龄加粗>5min 标红>30min
 - 后台线程空闲基线与活动栈判读见 `wait-events.md`
-- Pagewriter：remain_dirty 持续涨 + behind xlog_insert(MB) 涨 = 刷脏跟不上写入；
+- Pagewriter：remain_dirty（内核列 remain_dirty_page_num/queue_rec_lsn/
+  current_xlog_insert_lsn，pgstatfuncs.cpp:13441 local_pagewriter_stat、
+  performance_views.sql:4547）持续涨 + behind xlog_insert(MB) 涨 = 刷脏跟不上写入；
   R=计数器重启该间隔作废；behind 在队列空时无意义（显示 '-'）
 
 ## SQL Statistics（9 维）
@@ -279,9 +284,11 @@ OS 异常先在方向 A 落 DB 侧影，DB 异常先在方向 B 去 OS 侧查证
   进行时成本；**会话退出视图即清**（事后取证要靠 ASP/AWR，不能事后查视图）
 - **名字陷阱**：`n_physical_read` ≡ **逻辑读**（名字骗人）；真物理读 =
   `shared_blocks_read`〔该族无 rows/redo/网络字节计数〕
-- **sid 与 pid 对账**：sid = `epoch.threadid`，与 pid join 要
-  `split_part(sid, '.', 2)::bigint`；内核版本间该族列名有漂移，先 `\d` 对列
-- **备库口径**（225-227 集群实测）：**备库 LAS 恒 0**（备库不采 ASP 快照）
+- **sid 与 pid 对账**：sid = `epoch.threadid`⚓待锚（本树 openGauss 基线 sessionid
+  为自增整数，threadpool_sessctl.cpp:94；epoch.threadid 呈现疑为 VastBase 侧，待 VB 侧定论），
+  与 pid join 要 `split_part(sid, '.', 2)::bigint`；内核版本间该族列名有漂移，先 `\d` 对列
+- **备库口径**（225-227 集群实测）：**备库 LAS 恒 0**（备库不采 ASP 快照：ASP 采样线程
+  仅在主机拉起，postmaster.cpp:4415-4416）
   ——备库报告的会话历史段不判读；**gs_asp 满/冻结时 SQL 榜缺项**，
   见采集开关节同族问题
 - statio 归属：分区表父表行=叶子之和；TOAST 列恒 NULL（无
@@ -321,6 +328,7 @@ OS 异常先在方向 A 落 DB 侧影，DB 异常先在方向 B 去 OS 侧查证
 
 - 口径结论（CPU_TIME 含后台等）基于 2026-10-24 实测与内核源码核对（G100 V3 档）
 - ASP 双源（gs_asp/local_active_session）行为基于当前 vb_tool 采集实现
+- 内核级结论已补行级锚（2026-11-30），锚 15 个；sid=epoch.threadid 一条无法在本树定位，标 ⚓待锚（openGauss 基线 sessionid 为自增整数，threadpool_sessctl.cpp:94，该呈现疑为 VastBase 侧）
 
 ## 来源
 

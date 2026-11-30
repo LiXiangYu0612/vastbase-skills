@@ -1,7 +1,7 @@
 # 知识网覆盖度账本（v1 完整版，2026-10-25）
 
 > v1 收口标准：**◻ 空白清零**——每项要么 ✅深（函数体读完）要么 ⚓锚点（触发点/
-> 结构实锤 + 精确线索）。⚓ 项遇到实战问题按循环升级为 ✅。状态变更随手更新本表。
+> 结构实证 + 精确线索）。⚓ 项遇到实战问题按循环升级为 ✅。状态变更随手更新本表。
 > ⛔禁入：cstore、ustore、段页式、nvm、线程池。
 
 ## 存储与执行层
@@ -10,7 +10,7 @@
 |---|---|---|
 | BufferAlloc 全流程 | ✅深 | buffer-manager.md |
 | 缓冲哈希表内部 | ⚓ buf_table.cpp:86（dynahash 共享表） | buffer-manager.md |
-| clock sweep 后半 / pin-refcount | ✅深（ClockSweepTick 原子推进/候选链 usage 老化/备库 fraction/全池无页升级路径；候选链双计数器无视图出口=负向实锤） | buffer-manager.md |
+| clock sweep 后半 / pin-refcount | ✅深（ClockSweepTick 原子推进/候选链 usage 老化/备库 fraction/全池无页升级路径；候选链双计数器无视图出口=负向定论） | buffer-manager.md |
 | 行锁协议 / LWLock / 死锁（软硬边递归） | ✅深 | core-events §4、locks.md |
 | WAL 组插入 / XLogWrite 群提交 / 提交同步 | ✅深 | locks.md、commit-sync-events.md |
 | WAL fsync 各模式 | ✅深（get_sync_bit/O_DIRECT 条件/显式 fsync 分派/例外路径） | commit-sync-events.md |
@@ -52,7 +52,7 @@
 | 双写机制（DW 文件/truncate/恢复） | ✅深（2026-11-04 内部文档+源码核实 double_write.cpp 全锚；PR 6671 truncate 竞态/single 恢复无版本校验取舍入档；⚓段页式区） | internals/double-write.md |
 | MergeJoin 估价风险 | ✅深（NOW 快照扫索引+ProcArrayLock 争用两实战形态；309 快照改型版本演进；costsize/selfuncs 锚） | internals/mergejoin-cost-estimation-risk.md |
 | 词法/语法解析（scan.l/gram.y） | ✅文档级（XS-DB-64 入库：移进规约/冲突排查配方 bison -v；OG 路径差异记录；深入判读价值有限维持骨架级） | internals/query-pipeline.md |
-| 连接生命周期（postmaster/准入闸/认证/会话初始化） | ✅深（CAC_TOOMANY/OOM 拒绝文案、盐预生成、每连接一线程、启动包/SSL 重入；ClientAuthentication auth.cpp:350 结构；★2026-11-05 翻案：authentication_timeout **存在**（guc_security.cpp:439，默认 60s，执行点 postinit.cpp:301）——旧"无此 GUC"负向系六分表漏检（只查了 guc.cpp）；37 项 timeout 类 GUC 穷查无一作用于建连/认证/SSL 层；compat_oracle_txn_control 只读 SELECT 事务+ODBC 驱动默认差异【VastBase 定制 GUC 开源基线无】） | internals/connection-lifecycle.md |
+| 连接生命周期（postmaster/准入闸/认证/会话初始化） | ✅深（CAC_TOOMANY/OOM 拒绝文案、盐预生成、每连接一线程、启动包/SSL 重入；ClientAuthentication auth.cpp:350 结构；★2026-11-05 结论修正：authentication_timeout **存在**（guc_security.cpp:439，默认 60s，执行点 postinit.cpp:301）——旧"无此 GUC"负向系六分表漏检（只查了 guc.cpp）；37 项 timeout 类 GUC 穷查无一作用于建连/认证/SSL 层；compat_oracle_txn_control 只读 SELECT 事务+ODBC 驱动默认差异【VastBase 定制 GUC 开源基线无】） | internals/connection-lifecycle.md |
 | 主备延迟诊断（lag 三段分解） | ✅初版（操作层合成，机制底座=internals 三文件+linux 两文件） | ha/replication-lag.md |
 | 流复制架构/切换/脑裂 | ✅初版源码先行（四位点/term 任期/most_available_sync 窗口/DCF 目录实锚；recovery_target 通道⚓；**VastBase 内核+CM 源码不可得→开源 OG 内核+CM 近似基线** gitee.com/opengauss/CM；同步语义表/级联/延迟回放/build 约束/vb_ctl query 已并入 replication-architecture） | ha/ 三件 |
 | HAS+DCS 高可用组件 | ✅文档级（第11课课件入库：四模块/选举/pause/DCS 故障两形态；待实测对账⚓） | ha/has-dcs-architecture.md |
@@ -63,12 +63,12 @@
 | 内部资料批次入库（D:\log\1 + D:\二线团队） | ✅2026-11-04 完成（14 份原件入 workspace/inbox/dlog1_20261104；9 新文件+5 扩展；核心断言逐条源码核实，文档↔源码差异记录在案：gplan_is_fqs 前置/compat GUC 定制/解析器路径） | 本行+workspace/inbox |
 | 标准化参数基线 + 自动对照 | ✅ | admin/g100-standard-params.md + extract.py |
 | 现场救火五件套（阻塞/连接/启动/崩溃/资源） | ✅操作级（机制引用 internals/linux 不复制；pid 锁文件/端口绑定/PANIC 分派/max_files_per_process 均源码锚点） | troubleshooting/*.md |
-| B-Tree 索引机制（分裂点/最右路径/dedup/两段式删页/HOT） | ✅深（findsplitloc 空间平衡+goodenough；HOT 判定函数名⚓；contrib 无 pgstattuple 负向实锤→密度法判读） | internals/index-btree.md |
+| B-Tree 索引机制（分裂点/最右路径/dedup/两段式删页/HOT） | ✅深（findsplitloc 空间平衡+goodenough；HOT 判定函数名⚓；contrib 无 pgstattuple 负向定论→密度法判读） | internals/index-btree.md |
 | fd 三层闸与 VFD 预算 | ✅深（2026-10-30 master 树：rlimit/VFD/AllocateDesc 三层；★生效链=set_max_safe_fds 唯一调用点 PostmasterMain→**线程创建时 save/restore_backend_variables 快照继承到全部线程**（首版误判"恒 32"经用户复核推翻，32=骨架初值被覆盖）；SharedFileId 第二生效面；nfile 账本 LSC 线程私有/否则会话级；超限三命运；⚓=6.0.0 正式树行号对齐） | internals/fd-vfd-budget.md |
 | Heap 元组取属性语义 | ✅深（2026-10-30 master 树：heap_slot_getattr 六分支=系统列/deform 缓存/超 tupdesc NULL/PGXC datarow/dropped NULL/短元组 attinitdefval 默认值；工具同构义务入篇；⚓=正式树行号对齐） | internals/heap-tuple-attr.md |
 | checkpoint 生命周期 | ✅深（域重建时已深+今日二次：三道闸/倒退 PANIC/空闲跳过/触发面/KeepLogSeg redo 界；SKILL 路由陈旧"待补"标注已修） | internals/flush-checkpoint.md |
 | 会话视图/备库口径（记忆遗产固化） | ✅固化（n_physical_read≡逻辑读/time 语句末刷/会话退出即清/sid join/备库 LAS 恒 0/gs_asp 冻结/statio 归属——多环境既往实测） | performance/metrics.md |
-| 备份/PITR | ✅初版机制件（RestoreArchivedFile/时间线/回放同源；recovery_target GUC 通道⚓；策略/轮转件待案例）+ **演练件已落地**（2026-11-15 生产测试机全流程：backup-restore-drill.md，13 翻车形态+PITR 边界定论+限速翻案；archive off=--time 结构性不可用实锤） | backup-recovery/pitr-mechanism.md + backup-restore-drill.md |
+| 备份/PITR | ✅初版机制件（RestoreArchivedFile/时间线/回放同源；recovery_target GUC 通道⚓；策略/轮转件待案例）+ **演练件已落地**（2026-11-15 生产测试机全流程：backup-restore-drill.md，13 失败形态+PITR 边界定论+限速结论修正；archive off=--time 结构性不可用实证） | backup-recovery/pitr-mechanism.md + backup-restore-drill.md |
 | 案例库（MOS 式判例层） | ✅框架落地（cases/ 三件套：README 规范+INDEX 目录+首例 env-A-ENOSPC；check_graph 对 cases 特殊登记规则）；回填源=报告样本/历史战役/VastBase 文档已知问题/OG tracker | cases/ |
 | 已知问题清单（已知 bug 对照） | ◻ 待补——**VastBase 官方文档为主**（docs.vastdata.com.cn 各版已知问题，2026-10-25 用户令：OG docs 不拉）；OG gitee tracker 仅近似参考：API 端点已验证可用但匿名限流（issues?state=all&per_page=100 分页+过滤 6.0，2026-10-25 全量拉取未成，配方在此） | — |
 
@@ -92,8 +92,8 @@
 
 ## 欠账速查（⚓→✅ 的升级线索）
 
-六笔主欠账 + 七笔边角锚点 2026-10-25 全部收口（含两个**负向实锤**：
-候选链双计数器无视图出口——其中"基线无认证超时 GUC"已于 2026-11-05 翻案为存在，见连接生命周期行）。原列小锚（autovacuum 文案/AuthenticationTimeout/cgroup v2）已于 2026-11-05
+六笔主欠账 + 七笔边角锚点 2026-10-25 全部收口（含两个**负向定论**：
+候选链双计数器无视图出口——其中"基线无认证超时 GUC"已于 2026-11-05 修正为存在，见连接生命周期行）。原列小锚（autovacuum 文案/AuthenticationTimeout/cgroup v2）已于 2026-11-05
 全部收口（见缺口盘点节），本节无挂账
 
 ## 存量审计挂账（2026-11-05 全量 77 文件四路审计，P1 已修 19 项，遗留如下）
@@ -167,9 +167,49 @@
       与"从 AWR/日志诊断现场问题"的域定位不同文体——凑数立账即 AI 腔，戒
 - [x] **备份窗口性能**——2026-11-05 成篇 backup-window-performance.md（四形态
       +archive_dest 不 fork 回避+posix_spawn 根治线；附带修正：pg_probackup
-      源码在基线树内且无限速参数=负向实锤）
+      源码在基线树内且无限速参数=负向定论）
 - [x] 小锚七笔 2026-11-05 全数收口：向量化/SMP 升结构级实锚（VectorEngine
   分发表+Stream 启动链）/MemoryContext 拦截四层链/HOT=HeapSatisfiesHOTUpdate/
-  锁不可得双文案/authentication_timeout 翻案为存在（旧负向=六分表漏检）/
+  锁不可得双文案/authentication_timeout 修正为存在（旧负向=六分表漏检）/
   cgroup v2 swappiness 终局（v2 无 per-memcg 旋钮恒全局）/fd-vfd 20 处+
   heap-tuple 10+1 处行号对齐 6.0.0 树
+
+## 源码锚真实性审计（2026-11-30 用户令"自查哪些知识没经源码仔细分析"，机械化全库扫描）
+
+方法：全库 md 抽取 `file.cpp:行号` 锚 → 对本机四棵树（openGauss 6.0.0 嵌套真树/
+kernel 7.1-rc4 镜像/version-variants/glibc-mirror/PG11）逐条核行号有效性；
+零锚文件查「来源」节证据类别。
+
+结论：**锚可核 901 / 引用未镜像文件 86 / 真可疑 14**——openGauss 侧机制层
+（internals/ 全部+linux/ 核心）行级锚 100% 有效，无伪造；14 个可疑=内核镜像
+只存节选（signal.c 本地 396 行节选 vs 真文件 3900 行）写时经 plain 拉取核对、
+本地不可二次复验。
+
+- [x] **档案系列源码对账战役（2026-11-30 完成主体，7 批并行对账）**：
+      Optimizer 01~11 + Oracle 迁移 6 + PG13/14/16 + PushPred 共 21 篇逐项
+      对账完毕——共核 400+ 条断言、修正 110+ 处，行级锚全量补齐；横幅
+      全部改写为真实对账结果。病灶三型（跨篇共性）：①按 PG 旧版脑补
+      openGauss（虚构函数/结构体/PG GUC 名，如 Path 6 字段/proparallel
+      体系/9 个 SMP GUC 仅 query_dop 真实）；②教学模型冒充源码节选
+      （EState/整套并行模型，且引文取自调试编译分支）；③数字断言未核
+      （ANALYZE 采样 30 实为 300 量级错）。**22/22 全清**：Elimination 篇
+      已补对账（核 7/修 2），其 fkey_join_elimination/order_by_elimination
+      待锚经真机差集表闭锚。终局全库锚审计：锚可核 1583（战役前 901，
+      +682）/未镜像文件引用 92/可疑 1（network.md ethtool.c v3.10 锚，
+      写时已注明经 git.kernel.org 核对，属镜像外版本核销，维持原标注）；
+      "未对账"横幅清零
+      **真机双证修正（2026-11-30，204 vb309 Build 9）**：rewrite_rule 全集
+      23 值（基线 13+定制 10，含 naaj_optimizer/use_concat 等）已入
+      internals/query-rewrite.md 差集表；pushprednormal 两侧皆非法；PG14
+      Parallel Append 篇按基线判"不支持"被真机反转（GUC 存在默认 on），
+      EXPLAIN 实测定论=无 PG 式节点、多分区并行由 SMP+PartIterator
+      承载（四分区 100 万行实测留痕）；NAAJ/迁移指南两篇 ⚓ 全部回填
+- [x] **内核侧 14 锚复验完成（2026-11-30）**：signal.c:721/728/734/904、
+      sched.h:2737-2741/2978/2981/2983 逐条对 v7.1-rc4 全文复验通过，语义
+      全部一致；signal.c/sched.h 全文已入本地镜像（此后本地可核）；两文件
+      版本注记已补复验记录。network.md ethtool.c v3.10 锚写时已注明经
+      git.kernel.org 拉取核对，维持原标注
+- [ ] **performance 内核结论补行级锚**：metrics/awr-principles/bottleneck-patterns
+      内核级结论现为函数名级锚（postgres.cpp 计时边界等），补 6.0.0 树行号
+- [x] ext4.md 引用已失效的 /home/xiang/linux-master 镜像路径——已改
+      kernel-src 文件级镜像口径（2026-11-30）

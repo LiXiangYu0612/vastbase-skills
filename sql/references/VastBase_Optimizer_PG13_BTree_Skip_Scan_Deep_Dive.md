@@ -3,9 +3,9 @@
 ## 📚 文档信息
 
 - **特性名称**: BTree Index Skip Scan (索引跳跃扫描)
-- **PostgreSQL版本**: PostgreSQL 13引入 (2020年1月)
+- **PostgreSQL版本**: 非 PG 13 特性（2026-11-30 对账修正：PG 13~17 官方树 `src/backend/access/nbtree/` 全树检索 `skipscan`/`skip scan` 无命中，B-tree Skip Scan 实际在 PostgreSQL 18 才进入内核；本篇原"PG 13 引入"及 Release Notes 引文/commit 9847d89c456c 均与官方树不符）
 - **Oracle对应特性**: Index Skip Scan (Oracle 9i+)
-- **VastBase支持度**: ⚠️ 待验证
+- **VastBase支持度**: ❌ 不支持（2026-11-30 源码对账：openGauss 6.0.0 树 `src/gausskernel/storage/access/nbtree/` 与优化器全树检索 `skipscan`/`skip scan` 无命中，无任何 Skip Scan 实现，下文"待验证"结论据此落定）
 - **学习价值**: ⭐⭐⭐⭐⭐ (极高)
 - **文档版本**: v1.0
 - **创建日期**: 2026-04-18
@@ -54,6 +54,8 @@ Skip Scan: 跳过前导列，直接用后续列
 
 ## 📖 PostgreSQL 13 Release Notes
 
+> **⚠️ 对账修正（2026-11-30）**：本节引文与 Commit 信息经与 PG 13~17 官方树对账不成立——PG 13 Release Notes 无 Skip Scan 条目，`src/backend/access/nbtree/` 中无 `_bt_skip_scan` 等符号；本地未核该 commit，"PG 13 引入"结论撤回。本节以下内容仅作历史档案保留，勿引用。
+
 ### 官方说明
 
 PostgreSQL 13 Release Notes (2020-01-30):
@@ -87,10 +89,12 @@ PostgreSQL 13 Release Notes (2020-01-30):
 
 ## 🔍 PostgreSQL源码分析
 
+> **⚠️ 对账修正（2026-11-30）**：本节"源码位置/数据结构/工作流程/Cost 计算"中的 Skip Scan 专属符号（`_bt_skip_scan`、`_bt_skew_check`、`_bt_skip_scan_ok`、`_bt_get_distinct_values`、`_bt_skip_scan_execute`、`cost_skip_scan` 及 `BTScanOpaqueData` 的 skipScan 字段）在 PG 13~17 与 openGauss 6.0.0 树中均不存在，属转写虚构；仅下列常规 B-tree 符号真实存在（openGauss 6.0.0 行号）：`_bt_search()` nbtsearch.cpp:66、`_bt_compare()` nbtsearch.cpp:434、`_bt_checkkeys()` nbtutils.cpp:1254、`btgettuple()` nbtree.cpp:301、`btbeginscan()` nbtree.cpp:448、`btrescan()` nbtree.cpp:508。以下内容仅作原理示意，禁作源码依据。
+
 ### 源码位置
 
 ```
-src/backend/access/nbtree/
+src/backend/access/nbtree/          # PG 布局；openGauss 6.0.0 对应 src/gausskernel/storage/access/nbtree/*.cpp
 ├── nbtree.c              # B-tree索引主文件
 │   ├── btgettuple()      # 获取索引元组
 │   ├── btbeginscan()     # 开始索引扫描
@@ -111,6 +115,8 @@ src/backend/access/nbtree/
 ### 关键数据结构
 
 #### 1. BTScanOpaque - 索引扫描状态
+
+> **对账修正（2026-11-30）**：真实 `BTScanOpaqueData` 位于 openGauss 6.0.0 `src/include/access/nbtree.h:953-1002`，成员为 `qual_ok`/`numberOfKeys`/`keyData`/`arrayKeys`/`currPos`/`markPos` 等，无本段所列任何 skipScan 字段；下段结构体为虚构示意。
 
 ```c
 // src/backend/access/nbtree/nbtree.h
@@ -728,6 +734,7 @@ WHERE created_at >= '2024-06-01';
 ```
 
 **注意**: VastBase/openGauss可能不支持INCLUDE语法 (Postgres 11+特性)
+> **对账修正（2026-11-30）**：openGauss 6.0.0 语法层支持 `CREATE INDEX ... INCLUDE (...)`（gram.y:15132 `opt_include: INCLUDE '(' index_including_params ')'`），但仅限 ubtree 访问方法——indexcmds.cpp:985-988 对非 ubtree 报错 "create a index with include columns is only supported in ubtree"，且 ubtree 仅用于 ustore 表（indexcmds.cpp:853-855）。
 
 ---
 
@@ -976,3 +983,7 @@ EXPLAIN (ANALYZE, BUFFERS) <优化SQL>;
 **创建日期**: 2026-04-18  
 **最后更新**: 2026-04-18  
 **版本**: v1.0
+
+## 版本注记
+
+- **源码对账状态（2026-11-30 全库审计）**：已逐项对账 openGauss 6.0.0 树及 PG 13~17 官方树（核 13 条，修正 6 处）。核心结论：B-tree Skip Scan 非 PG 13 特性（PG 13~17 树 `src/backend/access/nbtree/` 检索 `skipscan` 无命中，实际进入 PG 18），openGauss 6.0.0 亦无实现（`src/gausskernel/storage/access/nbtree/` 与优化器全树无命中），VastBase 支持度由"待验证"改判"不支持"；`_bt_skip_scan`/`_bt_skew_check`/`nbtvalidate.c` 及全部 Skip Scan 专属符号不存在；真实锚点 `_bt_search` nbtsearch.cpp:66、`_bt_compare` nbtsearch.cpp:434、`_bt_checkkeys` nbtutils.cpp:1254、`btgettuple` nbtree.cpp:301、`btbeginscan` nbtree.cpp:448、`btrescan` nbtree.cpp:508、`BTScanOpaqueData` nbtree.h:953-1002；INCLUDE 语法仅 ubtree 支持（gram.y:15132、indexcmds.cpp:985-988）。无未决项。

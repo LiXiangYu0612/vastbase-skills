@@ -11,7 +11,7 @@
 - pagewriter 从队首成批取页 → 单页/批量双写（链路见 `core-events-deep-dive.md` §5）
   → 刷数据文件；增量检查点按队列推进 redo point（候选链三路见 `buffer-manager.md`）
 
-## behind xlog_insert (MB) 的精确语义（两端实锤）
+## behind xlog_insert (MB) 的精确语义（两端实证）
 
 ```
 behind = current_xlog_insert_lsn − queue_head_page_rec_lsn

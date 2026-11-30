@@ -119,7 +119,7 @@ mm/page-writeback.c（深读）：
   try two"，原文自认 545fbd0775ba 修复不完整，三 CPU 竞态
   waiter1/waiter2/waker；stable 回合 8cc58a6e2c394 进 5.10.51）与
   openEuler 自研 `02512915b5c2`（2021-10-20，"fix IO hang due to
-  negative inflight counter"，bugzilla 182135，fsstress 实锤 vmcore
+  negative inflight counter"，bugzilla 182135，fsstress 复现 vmcore
   inflight=-1，唤醒算术永久错乱）。openEuler-1.0-LTS 回合时间：
   四修=2019-12-27（f42073eeb92f/3888f36e36d2/5e30d9a40391/0e906fa7b87f），
   try two=2021-11-22（fbf4e285fb0c），negative inflight=2021-10-20。
@@ -140,7 +140,7 @@ mm/page-writeback.c（深读）：
 - **未定论点（收窄后）**：①Kylin V10 是否回合修复（源码/反汇编定）
   ②若已回合，备选机理=FLUSH/FUA 记账不对称或 wbt 在途记账泄漏。
   定案动作=查厂商源码 block/blk-wbt.c 的 __wbt_wait；复发时
-  `echo 0 > /sys/block/<dev>/queue/wbt_lat_usec` 解冻即实锤
+  `echo 0 > /sys/block/<dev>/queue/wbt_lat_usec` 解冻即实证
 
 - **wbt 限额动力学**（blk-wbt.c）：默认目标延迟 SSD 2ms / HDD 75ms
   （wbt_default_latency）；blk_stat 每 100ms 窗口统计完成延迟，超目标 →
@@ -252,7 +252,7 @@ cgroup.md「io 控制器」节（两层叠加判读）。
 - `svctm` 列已无意义（现代内核不提供每 IO 服务时间），忽略
 - 新内核 diskstats 含 discard/flush 统计列——**flush 列是 fsync 类负载的
   设备侧对账证据**（库 LogFileSync 等待高 → 设备 flush_ios/flush_ticks 同涨
-  即实锤，`wait-events.md` 溯源联动）
+  即实证，`wait-events.md` 溯源联动）
 - 基准工具 fio：`direct=1`（绕页缓存）+ 指定 bs/iodepth/numjobs 才是盘的
   真实能力；默认参数（buffered, bs=4k, iodepth=1）测出来的是页缓存+单队列，
   没有意义——压测设计/size 按 RAID 卡·盘内缓存链定、极限判定、输出逐段
@@ -322,6 +322,64 @@ NVME_NS_ROTATIONAL`，core.c:1681；:2433-2434 据此挂 BLK_FEAT_ROTATIONAL）�
 
 **企业存储注记（无环境，仅存目）**：NVMe-oF/multipath/RAID 卡 BBU 属另一层
 （fabric/控制器冗余），判读走存储厂商工具，本域不展开。
+**multipath 内核侧已补源码（2026-11-27，v7.1-rc4 镜像）**，见下节。
+
+## 多路径 dm-mpath 层：D 线程 + 盘闲 的排队机制（用户案：multipath 库线程常 D，iostat IOPS/延迟不高）
+
+**核心口径：D ≠ 正在做盘上 IO。** D 只是 TASK_UNINTERRUPTIBLE，IO 卡在
+设备**之上**的任何一层，线程仍处于 D，而 iostat（设备侧 /proc/diskstats）全绿。
+SSD/NVMe 介质快（50-200µs），above-device 停滞一占就把"线程 D + 盘闲"的反差达到最大。少量瞬时 D 常态（每次读缺页/fsync 回写等待都是 短暂 D 状态）；持续 D 种群 +
+快盘空闲 = 不正常，且瓶颈多半不在盘。
+
+**"D + 盘闲"的 above-device 排队地图（源码锚点，v7.1-rc4）**：
+
+| 层 | 源码锚点 | 机制 | iostat 特征 |
+|---|---|---|---|
+| dm-multipath 排队 | `drivers/md/dm-mpath.c:519-530` multipath_clone_and_map 无可用 pgpath 或 MPATHF_QUEUE_IO/PG_INIT_REQUIRED → 返回 DM_MAPIO_DELAY_REQUEUE；`drivers/md/dm.c:868-880` dm_handle_requeue 把 bio 挂进 `md->deferred`/requeue_list | bio 滞留 dm 核心，不下发任何底层路径；等待线程睡在 folio_wait_bit（`mm/filemap.c:1468` folio_wait_bit → TASK_UNINTERRUPTIBLE） | sd/NVMe 路径盘全闲；dm 设备 in_flight 也不动；SCSI EH 超时窗（秒级）内同形态 |
+| wbt/iocost/iolatency 限流 | `block/blk-rq-qos.c` rq_qos_wait → prepare_to_wait_exclusive(TASK_UNINTERRUPTIBLE)；wbt 入口 blk-wbt.c:598 | 请求压在派发之上（见上节 wbt_wait 深睡案） | 盘闲 |
+| cgroup io.max/iolatency | 同 rq_qos 层（cgroup.md） | cgroup 限额削平 | 该组 IOPS 被削平在限额值 |
+| NVMe reset/队列冻结 | nvme keep_alive 失败→ctrl reset→blk_mq_freeze_queue 等待 | 冻结期 bio 入队不派发 | 盘闲 + dmesg reset 痕迹 |
+| 内存直接回收/compaction | mm/vmscan.c 直接回收；与盘无关 | D 但零盘 IO | vmstat pgscan_direct_* 涨 |
+| KILLABLE 误读 | process-states.md：TASK_KILLABLE 在 ps 里也显示 D | NFS/IO 等 killable 等待 | 看着吓人，可杀 |
+
+**定位裁判 = D 线程内核栈**（唯一可靠）：
+```bash
+for p in /proc/[0-9]*/stat; do
+  [ "$(awk '{print $3}' $p 2>/dev/null)" = "D" ] || continue
+  pid=${p#/proc/}; pid=${pid%/stat}
+  echo "== $pid $(cat /proc/$pid/comm)"; cat /proc/$pid/stack 2>/dev/null | head -5; cat /proc/$pid/wchan; echo
+done
+```
+栈签名归因：`rq_qos_wait/wbt_wait`→wbt/cgroup 限流（查 /sys/block/*/queue/wbt_lat_usec
+与 io.max）；`folio_wait_bit/folio_wait_writeback`+dm deferred→多路径排队（`multipath -ll`
+路径状态、`dmsetup status`、`dmesg | grep -iE "path|scsi|nvme.*reset"`）；`shrink_node/
+try_to_free_pages`→内存（pgscan_direct_*、/proc/pressure/memory）；`blk_mq_freeze_queue`
+→NVMe reset。iostat 要分层看：dm- 设备与 sd/nvme 路径盘分开盯 in_flight/aqu-sz。
+multipath 用户态旋钮（决定 D 窗口长度）：`no_path_retry`/`queue_if_no_path`/
+`fast_io_fail_tmo`/`dev_loss_tmo`，现场取值 `multipathd show config` 核（内核排队
+在 dm-multipath；multipathd 只管路径监控与切换）。
+
+**FC 链路的完整作案链（2026-11-27 源码定论，scsi_transport_fc.c v7.1-rc4，用户案：sd*+FC+阵列RAID）**：
+FC 链路事件 → rport 置 `FC_PORTSTATE_BLOCKED` → 在途 SCSI 命令超时被
+`fc_eh_timed_out`（:2546-2574）以 `SCSI_EH_RESET_TIMER` **无限续期**——直到链路恢复
+或 `dev_loss_tmo` 到期（**内核默认 60s**，:53）→ 等待线程 D 挂数十秒~分钟级，盘上
+零完成、iostat 全绿；dev_loss 后 multipath 才标路径失败切路径/排队。rport BLOCKED
+还会挂住 SCSI EH 线程（:3781 fc_block_rport）。现场取证四件：
+`dmesg -T | grep -iE "rport|blocked|link|timed out"`（对齐 D 窗口时间）；
+`cat /sys/class/fc_remote_ports/rport-*/port_state`（Blocked/Online）与该 rport 的
+dev_loss_tmo/fast_io_fail_tmo 取值；`/sys/class/fc_host/host*/statistics/`
+（link_failure_count/loss_of_signal_count/invalid_tx_word_count 的窗口差分=链路抖动铁证）；
+`multipath -ll` 路径态 + `multipathd show config` 的 no_path_retry/queue_if_no_path。
+
+**★为什么链路有问题 await 却不涨——diskstats 入账时机（blk-mq.c:1069 blk_account_io_done，
+2026-11-27 用户追问定论）**：`part_stat_add(nsecs, now - start_time_ns)` 与 `ios++` 都在
+**完成时刻**一次性入账，in_flight 在完成时才 -1。悬挂中的 IO 对 await 分子分母零贡献、
+只顶 in_flight——"链路坏 + await 平"是标配而非反常。三形态：①在途悬挂（EH 续期窗）：
+IOPS 骤降+await 平+**in_flight/aqu-sz 顶住**；②排队不下发（queue_if_no_path）：三指标
+全平；③快速失败换路：坏路径错误完成被健康 IO 均值稀释（await 是均值，p99 盲区）。
+悬挂解除时 60s 时延**砸进单个采样窗**——1s 粒度见单窗尖刺，5s/10s 粒度被稀释错过。
+判链路看 **in_flight 顶住+完成数骤降+偶发单窗尖刺** 三件套，不看 await；iodiag
+stuck 检测（D 阶段 pending+设备末 5s 无完成）正是形态①的专用探针。
 
 
 

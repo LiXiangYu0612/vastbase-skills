@@ -80,7 +80,7 @@ fp = (MAX_SWAPPINESS − swappiness) × (total_cost+1) / (file_cost+1)
     memcg 级只剩全局 vm.swappiness 管比例 + memory.swap.max/swap.high 管量
 - DB 惯例 vm.swappiness=1~10（**实践惯例，非源码结论**）：目标是让 file 页
   （页缓存可快速重生）优先让路，少碰匿名页；**=0 不是"禁用 swap"**，极端
-  匿名压力下照样换出甚至先 OOM
+  匿名压力下仍会换出甚至先 OOM
 - **版本注记**：3.x/4.x 的 get_scan_count 有"无 file 页可收时强制扫 anon"的
   特例分支，swappiness=0 时仍可能换出；7.1 是纯比例模型。跨版本别把一个
   结论当普适
@@ -362,7 +362,7 @@ VmallocUsed（数据已在采集包，渲染侧补齐即可）；②进程级 Vm
 （db_proc 的 awk 补两个匹配即得；诊断 fork 税/主进程被换出前手工
 `grep -E 'VmPTE|VmSwap' /proc/<主pid>/status`）。
 
-⚠核实教训（两次翻车后立此存照）：判"报告缺不缺某指标"，必须**先把报告
+⚠核实教训（两次误判后立此存照）：判"报告缺不缺某指标"，必须**先把报告
 全量提取再 diff**（枚举渲染键 `>Key<`、section 标题、zone 表行），不许拿
 局部 grep 的"没搜到"直接下"没采集"结论——本节曾先后误判"meminfo 只采
 4 键""zoneinfo/进程级未采集"（grep 形态错/没查就断），2026-11-04 更正。
@@ -372,7 +372,7 @@ VmallocUsed（数据已在采集包，渲染侧补齐即可）；②进程级 Vm
 | 现象 | 命令 | 机制指向 |
 |---|---|---|
 | MemAvailable 低但无换页 | `vmstat 1` si/so；`cat /proc/vmstat \| grep -E 'pswpin\|pswpout'` | 页缓存挤占，kswapd 在工作；先核 DB 内存配比（`parameters.md` 组 5） |
-| si/so 持续 >0 | `vmstat 1`；`smem -rk` 找匿名页大户 | 匿名压力实锤；swappiness 与容量核算 |
+| si/so 持续 >0 | `vmstat 1`；`smem -rk` 找匿名页大户 | 匿名压力实证；swappiness 与容量核算 |
 | 分配卡顿尖峰（无 DB 等待事件） | `ps -eo stat,pid \| grep ^D`；核 min_free_kbytes | LOW 之下直接回收同步卡（水位线节） |
 | dmesg "Out of memory: Killed process" | `dmesg -T \| grep -i oom`；`journalctl -k` | OOM 全链路节；对照 dump_tasks 表找谁吃内存；VastBase 联动 `log-analysis.md` |
 | kswapd 长期吃 CPU | `top -H` | 回收跟不上分配；先减压力源 |

@@ -67,10 +67,10 @@ openGauss 6.0.0；实机对照 env-T（VastBase G100 3.0.8，2026-11-02 实测�
 
 ### 死的/坑（开了分析不出问题——重点）
 
-| GUC | 死因（源码实锤） | 实机表现 |
+| GUC | 死因（源码实证） | 实机表现 |
 |---|---|---|
 | trace_locks / trace_userlocks / trace_lwlocks / debug_deadlocks | GUC 表整体在 `#ifdef LOCK_DEBUG` 内（guc_storage.cpp:509）；LOCK_PRINT/PRINT_LWDEBUG 空宏（lock.cpp:233/lwlock.cpp:258）——**release 编译不注册** | SET 报 `unrecognized configuration parameter`（env-T 实证×4）。**锁问题走锁等待视图/pg_stat_get_backend_lwlocks()，不走这些参数** |
-| trace_lock_oidmin / trace_lock_table | 注册，但唯一消费 LOCK_DEBUG_ENABLED 在 release 走 `&Dummy_trace`（lock.cpp:104-115），且 LOCK_PRINT 本体是空宏 | SET 成功、**零输出**——比报错更坑 |
+| trace_lock_oidmin / trace_lock_table | 注册，但唯一消费 LOCK_DEBUG_ENABLED 在 release 走 `&Dummy_trace`（lock.cpp:104-115），且 LOCK_PRINT 本体是空宏 | SET 成功、**零输出**——比报错更隐蔽 |
 | comm_debug_mode | 6.0.0 全库 **0 个消费点**（libcomm 调试实际靠编译宏） | SHOW 有值、开=无效 |
 | enable_adio_debug | ADIO_LOG_DB 宏（elog.h:487）定义后 **0 次调用** | 同上 |
 | enable_debug_vacuum | 唯一消费点在 `#ifdef USE_ASSERT_CHECKING`（heapam_visibility.cpp:196） | release 死 |

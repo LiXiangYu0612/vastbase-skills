@@ -7,6 +7,8 @@
 
 ## 46. 并行执行机制
 
+> 前置说明(2026-11-30 对账): 本节全部代码为按 PostgreSQL 风格整理的教学模型,所列文件( execParallel.cpp、nodeGather.cpp、nodeParallelseqscan.cpp、nodeParallelhashjoin.cpp )与结构体( ParallelExecutorState/ParallelWorkerInfo/SharedExecutorState/Gather/GatherState )在 openGauss 6.0.0 单机源码树中均不存在(已全量检索确认;Gather 一词在 plannodes.h 中仅出现于 MOTIONTYPE_OUTER_QUERY 注释,plannodes.h:1683)。真实的并行执行是 SMP 流模型,见 47.2。
+
 ### 46.1 并行执行架构
 
 **并行执行框架**:
@@ -453,36 +455,44 @@ TupleTableSlot* ExecGather(PlanState* pstate)
 **Instrumentation机制**:
 
 ```cpp
-// src/include/nodes/execnodes.h
+// src/include/executor/instrument.h:233 (2026-11-30 对账修正后的真实定义)
 // Instrumentation: 执行统计信息
 
 typedef struct Instrumentation {
-    // 时间统计
-    instr_time  starttime;         // 开始时间
-    instr_time  counter;           // 累计时间
-    double      totaltime;         // 总时间
-    
-    // 元组统计
-    uint64      ntuples;           // 元组数
-    uint64      ntuples2;          // 元组数2
-    
-    // 缓冲区统计
-    uint64      nfiltered1;        // 过滤元组数1
-    uint64      nfiltered2;        // 过滤元组数2
-    
-    // I/O统计
-    uint64      nblocks;           // 块数
-    uint64      nloops;            // 循环次数
-    
-    // 缓冲区
-    BufferAccess* bufusage;        // 缓冲区使用
-    
     // 标志位
-    bool        need_timer;        // 是否需要计时
-    bool        need_bufusage;     // 是否需要缓冲区统计
-    
-} Instrumentation;
+    bool need_timer;             /* 是否需要计时 */
+    bool need_bufusage;          /* 是否需要缓冲区统计 */
+    bool needRCInfo;
 
+    // 时间统计
+    bool running;
+    instr_time starttime;        /* 当前迭代开始时间 */
+    instr_time counter;          /* 累计时间 */
+    double firsttuple;           /* 本周期首元组耗时 */
+    double tuplecount;           /* 本周期已产出行数 */
+    BufferUsage bufusage_start;  /* 起点缓冲区用量 */
+
+    // 跨周期累计统计
+    double startup;              /* 启动耗时(秒) */
+    double total;                /* 总耗时(秒) */
+    double ntuples;              /* 产出元组数 */
+    double nloops;               /* 执行周期数 */
+    double nfiltered1;           /* scanqual/joinqual过滤掉的行数 */
+    double nfiltered2;           /* 其他qual过滤行数/MERGE更新行数 */
+    BufferUsage bufusage;        /* 累计缓冲区用量(值成员,非指针) */
+    CPUUsage cpuusage_start;     /* CPU用量起点 */
+    CPUUsage cpuusage;
+    SortHashInfo sorthashinfo;   /* 排序/哈希性能数据 */
+    NetWorkPerfData network_perfdata;
+    StreamSendData stream_senddata; /* 流发送耗时 */
+    MemoryInfo memoryinfo;       /* 峰值内存 */
+    /* 其余: bloomFilterRows/minmaxFilterRows/init_time/end_time/run_time 等 */
+} Instrumentation;
+```
+
+> 修正说明(2026-11-30 对账): 原档案写 Instrumentation 定义在 execnodes.h 且含 totaltime/ntuples2/nblocks 字段、bufusage 为 BufferAccess* 指针,6.0.0 树实为: 定义在 `src/include/executor/instrument.h:233`,ntuples/nloops/nfiltered1/nfiltered2 均为 double,无 totaltime(对应字段名 total)、无 ntuples2/nblocks,bufusage 是 BufferUsage 值成员;另含 openGauss 扩展的 CPUUsage/sorthashinfo/stream_senddata/memoryinfo 等。
+
+```cpp
 // BufferAccess: 缓冲区访问统计
 typedef struct BufferAccess {
     uint64  shared_blks_hit;      // 共享缓冲区命中
@@ -500,10 +510,10 @@ typedef struct BufferAccess {
 } BufferAccess;
 ```
 
-**说明**: 上面 `BufferAccess` 是教学模型命名。openGauss 6.0.0 真实结构叫 `BufferUsage`,定义在 `src/include/executor/instrument.h`,字段语义一致,并额外带有块读写耗时:
+**说明**: 上面 `BufferAccess` 是教学模型命名。openGauss 6.0.0 真实结构叫 `BufferUsage`,定义在 `src/include/executor/instrument.h:46`,字段语义一致,并额外带有块读写耗时(下面节选已与树逐行核对一致):
 
 ```cpp
-// src/include/executor/instrument.h
+// src/include/executor/instrument.h:46
 // BufferUsage结构 (真实源码节选)
 
 typedef struct BufferUsage {
@@ -521,18 +531,19 @@ typedef struct BufferUsage {
     instr_time blk_write_time; /* time spent writing */
 } BufferUsage;
 
-// 同文件 InstrumentOption枚举 (真实源码):
+// 同文件 InstrumentOption枚举 (instrument.h:66,真实源码):
 // INSTRUMENT_NONE / INSTRUMENT_TIMER / INSTRUMENT_BUFFERS
 // / INSTRUMENT_ROWS / INSTRUMENT_CPUS(单机版) / INSTRUMENT_ALL
-// InstrAlloc按这些位掩码决定每个节点收集哪些统计
+// InstrAlloc按这些位掩码决定每个节点收集哪些统计(instrument.h:1047声明)
 ```
 
 **统计如何呈现**:
 
 ```sql
 -- 执行器统计通过EXPLAIN (ANALYZE, BUFFERS)呈现
--- BUFFERS选项解析: explain.cpp; "Rows Removed by Filter"
--- 等行由show_instrumentation_count输出 (explain.cpp)
+-- BUFFERS选项解析: explain.cpp:418/973; "Rows Removed by Filter"
+-- 等行由show_instrumentation_count输出 (explain.cpp:173,2653)
+-- (文件路径: src/gausskernel/optimizer/commands/explain.cpp)
 
 EXPLAIN (ANALYZE, BUFFERS)
 SELECT region_id, SUM(net_amount)
@@ -569,45 +580,48 @@ GROUP BY region_id;
 **query_dop语义**:
 
 ```sql
--- query_dop: SMP并行度总开关 (guc_sql.cpp注册)
+-- query_dop: SMP并行度总开关 (guc_sql.cpp:2268注册)
 SET query_dop = 1;    -- 默认,关闭SMP
 SET query_dop = 4;    -- 静态SMP: 固定4路并行
 SET query_dop = -4;   -- 动态SMP: 4为并行度上限,由优化器按代价决定
--- 取值范围: [-64, 64] (miscadmin.h MAX_QUERY_DOP=64)
+-- 取值范围(已对账): miscadmin.h:394-395 定义 MAX_QUERY_DOP=64 / MIN_QUERY_DOP=-64;
+-- 但GUC注册下界按编译分支取值(guc_sql.cpp:2279-2291): 单机编译分支为 1,
+-- ENABLE_MULTIPLE_NODES 编译下才是 MIN_QUERY_DOP(-64);
+-- 故本树(单机源码)实际可设下界为1,负值动态SMP仅在分布式编译形态可设。
+-- 另注意 AssignQueryDop(guc_sql.cpp:3344): 正值按 newval%1000 取真值(>1000为调试模式编码);
+-- newval=-1 视为关闭(query_dop=1),其余负值置 query_dop=2 留待动态优化。
 ```
 
 ```cpp
-// src/common/backend/utils/misc/guc/guc_sql.cpp
-// parse_query_dop函数 (真实源码节选)
+// src/common/backend/utils/misc/guc/guc_sql.cpp:3274
+// parse_query_dop函数 (真实源码节选,release编译分支)
 
 static bool parse_query_dop(int* newval, void** extra, GucSource source)
 {
     int dop_mark = *newval;
-    // ...
+    // release分支(#else,即无USE_ASSERT_CHECKING/FASTCHECK):
     if (dop_mark >= MIN_QUERY_DOP && dop_mark <= MAX_QUERY_DOP) {
-        // 正值: 静态SMP,启用线程代价惩罚,拒绝低收益并行
+        // 静态SMP: 启用线程代价惩罚,拒绝低收益并行
         u_sess->opt_cxt.smp_thread_cost = DEFAULT_SMP_THREAD_COST;
         u_sess->opt_cxt.parallel_debug_mode = DEFAULT_MODE;
-    } else if (dop_mark >= MIN_QUERY_DOP && dop_mark <= 0) {
-        // 负值: 动态SMP,|值|为并行度上限
-        u_sess->opt_cxt.max_query_dop = abs(dop_mark);
-        u_sess->opt_cxt.smp_thread_cost = 0;
     } else {
-        ereport(ERROR, (errmsg(
+        ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE), errmsg(
             "Current degree of parallelism can only be set within [-64,64]")));
     }
     // ...
 }
 
-// src/include/optimizer/cost.h
+// src/include/optimizer/cost.h:53
 #define DEFAULT_SMP_THREAD_COST 1000  /* The cost for add a new thread */
 ```
+
+> 修正说明(2026-11-30 对账): 原档案节选中的"负值: 动态SMP"分支(`max_query_dop = abs(dop_mark)`、`smp_thread_cost = 0`、`parallel_debug_mode = DEBUG_MODE`)只存在于 USE_ASSERT_CHECKING/FASTCHECK 调试编译分支(guc_sql.cpp:3293-3310);release 分支不做该设置,负值的动态语义实际由 AssignQueryDop(guc_sql.cpp:3344)落 `query_dop=2` 留待动态优化。报错文案固定写 [-64,64],与单机注册下界1并存,属文案与实际边界不一致,使用时以SHOW确认。
 
 **SMP的代价与开关条件**:
 
 ```cpp
-// src/gausskernel/optimizer/path/costsize.cpp
-// cost_seqscan函数 (真实源码节选)
+// src/gausskernel/optimizer/path/costsize.cpp:641(cost_seqscan),671-676
+// cost_seqscan函数 (真实源码节选,已对账6.0.0树)
 
 // 并行扫描: 磁盘与CPU成本按并行度均摊
 run_cost += u_sess->opt_cxt.smp_thread_cost * (dop - 1);
@@ -616,8 +630,8 @@ if (u_sess->attr.attr_sql.enable_seqscan_dopcost)
 else
     run_cost += spc_seq_page_cost * baserel->pages;  // 不均摊页成本
 
-// src/gausskernel/optimizer/plan/streamplan_single.cpp
-// set_default_stream函数 (真实源码节选)
+// src/gausskernel/optimizer/plan/streamplan_single.cpp:76
+// set_default_stream函数 (真实源码节选,已对账6.0.0树)
 
 void set_default_stream()
 {
@@ -629,8 +643,10 @@ void set_default_stream()
 }
 ```
 
-- SMP路径生成: `JoinPathGen::addJoinParallelInfo` / `JoinPathGen::setStreamParallelInfo`(streampath_single.cpp)在连接路径上附加并行流信息,流代价统一走 `compute_stream_cost`(streamplan_utils.cpp),其中接收端代价含 `(receiveDop - 1) * smp_thread_cost`。
-- 动态SMP的单机实现: dynsmp_single.cpp 中 `InitDynamicSmp`、`ChooseStartQueryDop`、`OptimizePlanDop` 均为 `DISTRIBUTED_FEATURE_NOT_SUPPORTED()` 空壳,只有 `IsDynamicSmpEnabled()` 有实体 — 单机版实际以静态query_dop为主。
+> 补充说明(2026-11-30 对账): 真实函数在上述三条件之前还有 IsInitdb 门控(initdb 期间强制关闭流计划,streamplan_single.cpp:78-82);USE_SPQ 编译下 is_stream_support 另有强制置真分支。
+
+- SMP路径生成: `JoinPathGen::addJoinParallelInfo`(streampath_single.cpp:118) / `JoinPathGen::setStreamParallelInfo`(streampath_single.cpp:250;基类实现 JoinPathGenBase::setStreamParallelInfo 在 streampath_base.cpp:988)在连接路径上附加并行流信息,流代价统一走 `compute_stream_cost`(streamplan_utils.cpp:535),其中接收端代价含 `(receiveDop - 1) * smp_thread_cost`(streamplan_utils.cpp:571)。
+- 动态SMP的单机实现: dynsmp_single.cpp 中 `InitDynamicSmp`(:27)、`ChooseStartQueryDop`(:32)、`OptimizePlanDop`(:37) 均为 `DISTRIBUTED_FEATURE_NOT_SUPPORTED()` 空壳,只有 `IsDynamicSmpEnabled()`(:42) 有实体(条件为 IS_STREAM_PLAN 且 max_query_dop>=0) — 单机版实际以静态query_dop为主。
 
 **并行度调优决策表**:
 
@@ -646,10 +662,10 @@ void set_default_stream()
 
 | 参数 | 默认 | 作用 | 源码锚点 |
 |------|------|------|----------|
-| query_dop | 1 | SMP并行度;正值静态/负值动态,[-64,64] | guc_sql.cpp注册,parse_query_dop |
-| enable_seqscan_dopcost | on | 顺序扫描页成本是否按dop均摊 | guc_sql.cpp注册; costsize.cpp cost_seqscan |
-| enable_stream_operator | on | 计划器是否使用流算子(分布式节点) | guc_sql.cpp注册(NODE_DISTRIBUTE) |
-| smp_thread_cost | (内部值1000) | 每增加一个并行线程的代价惩罚 | cost.h DEFAULT_SMP_THREAD_COST; 由parse_query_dop设置 |
+| query_dop | 1 | SMP并行度;正值静态/负值动态,边界见上文取值范围说明 | guc/guc_sql.cpp:2268注册,parse_query_dop(guc_sql.cpp:3274) |
+| enable_seqscan_dopcost | on | 顺序扫描页成本是否按dop均摊 | guc/guc_sql.cpp:688注册(NODE_ALL); costsize.cpp:671 cost_seqscan |
+| enable_stream_operator | on | 计划器是否使用流算子(分布式节点) | guc/guc_sql.cpp:1640注册(NODE_DISTRIBUTE) |
+| smp_thread_cost | (内部值1000) | 每增加一个并行线程的代价惩罚 | cost.h:53 DEFAULT_SMP_THREAD_COST; 由parse_query_dop设置 |
 
 ```sql
 -- 验证SMP是否生效
@@ -674,11 +690,13 @@ EXPLAIN SELECT region_id, SUM(net_amount) FROM fact_sales GROUP BY region_id;
 
 ## 版本注记
 
+- 已逐项源码对账（2026-11-30）：核 15 条，修正 4 处，无未决项（47.2 横幅中"其他版本是否存在对应实现⚓待锚"属本树之外的跨版本问题，不列入本树对账范围）。修正清单：① 46 节开头补教学模型前置说明（所列并行文件/结构体经全量检索确认不存在，Gather 仅存于 plannodes.h:1683 注释）；② 47.1 Instrumentation 改按真实定义重写（instrument.h:233，ntuples/nloops/nfiltered 为 double、字段名 total、bufusage 为 BufferUsage 值成员，原档案的 execnodes.h/totaltime/ntuples2/nblocks/BufferAccess* 均不成立）；③ 47.2 parse_query_dop 节选改按 release 编译分支（负值动态SMP特殊处理仅存在于 USE_ASSERT_CHECKING/FASTCHECK 分支），并补注册下界按编译分支取值的说明（单机为1，非 [-64,64]）；④ 47.2 set_default_stream 补 IsInitdb 门控说明。其余断言（cost_seqscan/compute_stream_cost/streampath/dynsmp/instrument 选项/explain 呈现）核实无误并补行级锚，均保留修正说明。
+
 - 2026-11-05 断尾补齐,原文 500 行截断。原文截断于47.1节Instrumentation代码块内(BufferAccess结构体字段处);本次补完该结构体,给出真实对应(BufferUsage/instrument.h),补写统计呈现方式,并顺势补写47.2 SMP并行与并行度调优决策(GUC语义/代价模型/决策表)。
 - 原文头部"继续前序文档..."占位行一并清理。
-- 46节引用的execParallel.cpp/nodeGather.cpp/nodeParallelseqscan.cpp等文件在openGauss 6.0.0源码树中不存在,已在47.2开头明确说明并给出真实的流执行源码位置;源码引用一律为 文件名+函数名,基于源码树逐项核对,未核实处标注⚓待锚。
+- 46节引用的execParallel.cpp/nodeGather.cpp/nodeParallelseqscan.cpp等文件在openGauss 6.0.0源码树中不存在,已在46节开头与47.2开头明确说明并给出真实的流执行源码位置;源码引用一律为 文件名+函数名,基于源码树逐项核对,未核实处标注⚓待锚。
 
 ## 来源
 
-- 源码基线: openGauss-server-v6.0.0 — src/common/backend/utils/misc/guc/guc_sql.cpp(query_dop注册/parse_query_dop/enable_seqscan_dopcost/enable_stream_operator)、src/include/miscadmin.h(MAX_QUERY_DOP)、src/include/optimizer/cost.h(DEFAULT_SMP_THREAD_COST)、src/gausskernel/optimizer/path/costsize.cpp(cost_seqscan)、src/gausskernel/optimizer/plan/streamplan_utils.cpp(compute_stream_cost)、src/gausskernel/optimizer/path/streampath_single.cpp(JoinPathGen::addJoinParallelInfo/setStreamParallelInfo)、src/gausskernel/optimizer/plan/streamplan_single.cpp(set_default_stream)、src/gausskernel/optimizer/plan/dynsmp_single.cpp(IsDynamicSmpEnabled)、src/include/optimizer/streamplan.h(IS_STREAM_PLAN)、src/gausskernel/process/stream/(execStream.cpp/streamMain.cpp/streamProducer.cpp)、src/include/executor/instrument.h(BufferUsage/CPUUsage/InstrumentOption)、src/gausskernel/optimizer/commands/explain.cpp(BUFFERS选项/show_instrumentation_count)
+- 源码基线: openGauss-server-v6.0.0 — src/common/backend/utils/misc/guc/guc_sql.cpp:2268(query_dop注册)/:3274(parse_query_dop)/:3344(AssignQueryDop)/:688(enable_seqscan_dopcost)/:1640(enable_stream_operator)、src/include/miscadmin.h:394-395(MAX_QUERY_DOP/MIN_QUERY_DOP)、src/include/optimizer/cost.h:53(DEFAULT_SMP_THREAD_COST)、src/gausskernel/optimizer/path/costsize.cpp:641/671-676(cost_seqscan)、src/gausskernel/optimizer/plan/streamplan_utils.cpp:535/571(compute_stream_cost)、src/gausskernel/optimizer/path/streampath_single.cpp:118(addJoinParallelInfo)/:250(setStreamParallelInfo)、src/gausskernel/optimizer/path/streampath_base.cpp:988(JoinPathGenBase::setStreamParallelInfo)、src/gausskernel/optimizer/plan/streamplan_single.cpp:76(set_default_stream)、src/gausskernel/optimizer/plan/dynsmp_single.cpp:27-47(动态SMP空壳与IsDynamicSmpEnabled)、src/include/optimizer/streamplan.h:46(IS_STREAM_PLAN)、src/gausskernel/process/stream/(execStream.cpp:2223 ExecInitStream/streamMain.cpp:72 StreamMain/streamProducer.cpp/streamConsumer.cpp)、src/include/executor/instrument.h:46(BufferUsage)/:61(CPUUsage)/:66(InstrumentOption)/:233(Instrumentation)、src/gausskernel/optimizer/commands/explain.cpp:418/973(BUFFERS选项)/:173,2653(show_instrumentation_count)
 - 原文 2026-04 学习档案(优化器系列第九部分,500行截断版)

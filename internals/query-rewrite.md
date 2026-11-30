@@ -29,6 +29,36 @@ planner/rewriter 各处按位 gate（如 planner.cpp:1495 LAZY_AGG、:4076 PARTI
 **现场实例**（2026-10 报告）：`rewrite_rule=magicset,enable_any_sublink_pullup_enhanced`
 = 位 1+10，即 Magic Set 与增强 ANY 上拉开启。
 
+### 基线与 VastBase 定制位差集（2026-11-30 双证定论）
+
+**开源 openGauss 6.0.0 基线 `rewrite_options[]` 共 13 值**（guc_sql.cpp:243-256
+实读）：none / lazyagg / magicset / partialpush / uniquecheck / disablerep /
+intargetlist / predpush / predpushnormal / predpushforce /
+disable_pullup_expr_sublink / enable_sublink_pullup_enhanced /
+remove_redundant_distinct_group_by。
+
+**VastBase Build 9（204 vb309 实测）合法值共 23 值**——取得方法：向
+`SET rewrite_rule` 喂非法值，内核 HINT 报出全集（权威枚举，无需猜）：
+
+> none, lazyagg, magicset, partialpush, uniquecheck, disablerep, intargetlist,
+> predpush, predpushnormal, predpushforce, disable_pullup_expr_sublink,
+> enable_sublink_pullup_enhanced, rownumenhance, enable_any_sublink_pullup_enhanced,
+> order_by_elimination, self_join_elimination, fkey_join_elimination,
+> remove_redundant_distinct_group_by, pullup_empty_from_list_subquery,
+> not_in_null_elimination, naaj_optimizer, disable_pullup_orclause_sublink,
+> use_concat
+
+**VastBase 定制 10 位**（基线没有，开源树 grep 无实现，行为只以 VastBase 实测
+为准）：rownumenhance / enable_any_sublink_pullup_enhanced / order_by_elimination /
+self_join_elimination / fkey_join_elimination / pullup_empty_from_list_subquery /
+not_in_null_elimination / naaj_optimizer / disable_pullup_orclause_sublink /
+use_concat。
+
+**双实现分派纪律**：档案/手册里的 rewrite_rule 值先过这张差集表——基线无
+而 VastBase 有的位（如 naaj_optimizer），开源树核不到实现，不得据基线下
+"不支持"结论；基线有而文档写出的其他值（如 pushprednormal）两侧都无，
+均非法（2026-11-30 真机 SET 实测 rejected）。
+
 ## magicset 本体机制（2026-10-29 源码定论 + env-T 实测）
 
 **rewrite_rule 默认值 = magicset（bit1 单开，默认启用）**（guc_sql.cpp:3098 默认
@@ -87,7 +117,7 @@ jointree 无子计划 → `push_down_qual()`（:5502）：对关联键涉及的�
      计划层保住 Sort（平凡 Subquery Scan 层执行时被消掉，Sort 直接挂父层）；
      连 `count(*) from (… order by …)` 这种无意义排序都保留
    - 但守卫只挡"直接子查询"：外层再包一层普通子查询（join 层）或 ROWNNUM
-     外层引用，改写中内层 ORDER BY 照样被丢弃——`NUM<=20` 写在 ROWNNUM
+     外层引用，改写中内层 ORDER BY 仍会被丢弃——`NUM<=20` 写在 ROWNNUM
      所在层外一层时，ROWNUM 跨层求值强制合并两层（planner.cpp:1806 注释：
      rownum assigned to tuples before filtered），合并吞掉有序子查询边界；
      `WHERE ROWNUM<=20` 与 ROWNUM 同层则 Sort 保留（preprownum.cpp:56

@@ -72,7 +72,7 @@ OS 侧同步留证：`ss -tnp | tee` 一份（假死连接排查，见 `../linux
 
 ## 版本注记
 
-- pg_thread_wait_status 为基线视图（system_views.sql 实锤）；列集随版本有
+- pg_thread_wait_status 为基线视图（system_views.sql 实证）；列集随版本有
   漂移，现场以 `\d pg_thread_wait_status` 为准
 - pg_stat_get_backend_lwlocks 为 VastBase 专有（env-A vastbase 用户库实测），
   开源基线无

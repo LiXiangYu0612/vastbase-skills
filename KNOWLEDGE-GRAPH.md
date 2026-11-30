@@ -77,14 +77,14 @@
   sqlhc-quickref、optimizer-usage、quick-reference、**sql-patch（计划固化
   与语句拦截：按 unique_sql_id 注入 hint/ABORT 补丁应急杀；204 实测六函数）**
   + references 深潜系列（原独立技能并入，2026-10-26）
-- **备份恢复层（backup-recovery/，3）**：pitr-mechanism、**backup-window-performance（备份窗口性能四形态：fork 税判例锚/IO 挤占/备份启动强制 checkpoint(xlog.cpp:14766 实锚)/锁形态⚓；★vb_probackup `-r max-rate` 限速实测翻案——默认 90MB/s 已启用）**、
-  **backup-restore-drill（演练配方+13 翻车形态：root 残留文件→WAL streaming 误诊/增量只剩 FULL+PTRACK/恢复三改本地化/socket GUC 单数/--time 断粮与补段救急/可恢复上限三元组）**
+- **备份恢复层（backup-recovery/，3）**：pitr-mechanism、**backup-window-performance（备份窗口性能四形态：fork 税判例锚/IO 挤占/备份启动强制 checkpoint(xlog.cpp:14766 实锚)/锁形态⚓；★vb_probackup `-r max-rate` 限速实测结论修正——默认 90MB/s 已启用）**、
+  **backup-restore-drill（演练配方+13 失败形态：root 残留文件→WAL streaming 误诊/增量只剩 FULL+PTRACK/恢复三改本地化/socket GUC 单数/--time 断粮与补段救急/可恢复上限三元组）**
   （归档拉取/恢复目标/回放与备库同源）
 - **案例层（cases/）**：判例集（`cases/INDEX.md` 为检索目录）——机制文件
   的实证锚点与判读经验来源，逐案例挂边到对应机制文件
 - **基线层（admin/）**：g100-standard-params（+extract.py 自动对照）、
   version-map（版本谱系 LTS/DMR + 官方文档站 API 抓取配方 + 已知问题无公开
-  源的负向实锤）、log-message-levels（日志级别两线排序：log_min_messages
+  源的负向定论）、log-message-levels（日志级别两线排序：log_min_messages
   LOG 乱序排在 ERROR 之上[elog.c 特判]/client 线数值序排最底；HINT 列表
   非排序；降噪=关来源开关非调 min_messages）
 - **元层**：SKILL（路由）、ROADMAP（覆盖账本）、本图（关系）
@@ -250,7 +250,7 @@ page-lsn-mismatch ↔ double-write / wal-replay（pd_lsn 判据同源）。
 | commit 慢/延迟抖动 | P4/P9 | commit-sync | →Replication lag 分解→wal-replay（Apply）→replication-slots（xmin/槽）→locks（组插入/sys CPU 盲区） |
 | 参数要不要调 | — | parameters | →g100-standard-params（基线对照）→机制文件（为什么）→禁入清单（永不建议项） |
 | OS 层症状（si 高/丢包/盘慢） | — | linux/ 对应文件 | 按各文件判读速查表进网，沿互喂边回库侧：cpu→wait-events 自旋盲区、io→flush-checkpoint 互踩、net→locks 假死持锁、memory→log-analysis OOM 联动 |
-| 现场救火（挂起/起不来/崩了/耗尽） | — | troubleshooting/ 对应文件 | 先止损后定位：保全现场→文件内分诊表→机制文件下钻；要函数级证据再进 tracing-tools |
+| 现场救火（挂起/起不来/崩溃/耗尽） | — | troubleshooting/ 对应文件 | 先止损后定位：保全现场→文件内分诊表→机制文件下钻；要函数级证据再进 tracing-tools |
 
 > 形态列 = `performance/bottleneck-patterns.md` P1~P12；先过形态闸取证，机制解释
 > 按该文件"形态→机制锚索引"挂文件。"—"= 非瓶颈形态入口（知识查询/OS 侧/救火）。

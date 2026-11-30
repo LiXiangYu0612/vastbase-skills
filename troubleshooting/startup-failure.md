@@ -55,7 +55,7 @@
 
 ### 7. License（VastBase 特有）
 
-- 交付包带 `license_checker`（基线源码 bin/ 实锤）：授权到期/BETA 版
+- 交付包带 `license_checker`（基线源码 bin/ 实证）：授权到期/BETA 版
   自过期会拦启动——日志会有对应文案；处理走授权续期，不是技术排障
   〔license 机制细节以交付包为准⚓〕
 

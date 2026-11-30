@@ -74,25 +74,28 @@ src/gausskernel/optimizer/
 #### Sublink类型定义 (从源码提取)
 
 ```cpp
-// src/include/nodes/parsenodes.h
-typedef enum SubLinkType {
+// src/include/nodes/primnodes.h:614 / :627 (原档案写 parsenodes.h, 6.0.0 树实为 primnodes.h)
+typedef enum SubLinkType {          // primnodes.h:614
     EXISTS_SUBLINK,      // EXISTS子查询
     ALL_SUBLINK,         // quantified ALL subquery
-    ANY_SUBLINK,         // quantified ANY subquery  
+    ANY_SUBLINK,         // quantified ANY subquery
     ROWCOMPARE_SUBLINK,  // row-wise comparison
     EXPR_SUBLINK,        // 无相关性的标量子查询
-    ARRAY_SUBLINK        // ARRAY(...) subquery
+    ARRAY_SUBLINK,       // ARRAY(...) subquery
+    NOT_EXISTS_SUBLINK,  // 仅 USE_SPQ 编译开关下存在 (spq 相关反连接)
+    CTE_SUBLINK          // 仅用于 WITH 子查询生成的 SubPlan, 不出现在实际 SubLink 节点
 } SubLinkType;
 
-typedef struct SubLink {
-    NodeTag     type;
+typedef struct SubLink {             // primnodes.h:627
+    Expr        xpr;             // 原档案写 NodeTag type, 表达式节点以 Expr xpr 起头
     SubLinkType subLinkType;     // 子链接类型
     Node*       testexpr;        // 外层表达式,用于ANY/ALL/ROWCOMPARE
     List*       operName;        // 操作符名称
-    Node*       lefthand;        // 左操作数
     Node*       subselect;       // 子查询的Query节点
     int         location;        // token位置
 } SubLink;
+// 修正说明: 原档案 struct 里写了 lefthand 字段, 6.0.0 树的 SubLink 无该字段
+// (lefthand 信息在 parse analysis 阶段已并入 testexpr, 见 primnodes.h:577 起注释)。
 ```
 
 ### Sublink提升策略
@@ -120,7 +123,7 @@ SEMI JOIN customers c
 ```
 
 **源码位置**: `src/gausskernel/optimizer/prep/prepjointree.cpp`
-**核心函数**: `pull_up_sublinks()`
+**核心函数**: `pull_up_sublinks()` (prepjointree.cpp:217)
 
 **提升条件**:
 1. 子查询不包含聚合函数
@@ -185,7 +188,7 @@ WHERE p.price > (SELECT MAX(price) FROM competitor_prices);
 
 ### Sublink提升的核心算法
 
-**源码位置**: `prepjointree.cpp:pull_up_sublinks_jointree_recurse()`
+**源码位置**: `prepjointree.cpp:pull_up_sublinks_jointree_recurse()` (prepjointree.cpp:328; 同族的 `pull_up_sublinks_qual_recurse` 在 prepjointree.cpp:519)
 
 **算法流程**:
 
@@ -300,7 +303,7 @@ FROM customers c;
 
 ### Subquery提升的条件
 
-**源码位置**: `prepjointree.cpp:is_simple_subquery()`
+**源码位置**: `prepjointree.cpp:is_simple_subquery()` (prepjointree.cpp:1722; 签名 `(Query*, RangeTblEntry*, JoinExpr* lowest_outer_join)` 与本树一致)
 
 ```cpp
 static bool is_simple_subquery(Query* subquery, RangeTblEntry* rte, 
@@ -340,6 +343,11 @@ static bool is_simple_subquery(Query* subquery, RangeTblEntry* rte,
     return true;
 }
 ```
+
+> 修正说明: 上面的逐项分写是原档案示意。6.0.0 树中检查 2~7 实为一条合并条件
+> (prepjointree.cpp:1755-1756): `hasAggs || hasWindowFuncs || groupClause || groupingSets ||
+> havingQual || sortClause || distinctClause || limitOffset || limitCount || hasForUpdate ||
+> cteList` 任一为真即不提升——比原档案多出 groupingSets / sortClause / hasForUpdate 三项。
 
 ### Subquery提升示例
 
@@ -610,12 +618,12 @@ SELECT * FROM v_sec WHERE my_func(amount) > 100;
 
 openGauss 6.0.0 中, 面向子查询的谓词推入**不在 prep 阶段**, 而发生在**路径生成阶段**——为 RTE_SUBQUERY 构建访问路径时执行。文件为 `src/gausskernel/optimizer/path/allpaths.cpp` (概述一节流程图中归入 Prep 是简化画法)。
 
-**调用链**:
+**调用链** (行号均为 openGauss 6.0.0 树 allpaths.cpp 实测):
 
 ```
-set_subquery_pathlist()                     (allpaths.cpp)
-    ├─ copyObject(subquery)                 -- 在副本上推入, 不改写原查询树
-    ├─ subquery_is_pushdown_safe()          -- 整个子查询级安全检查
+set_subquery_pathlist()                     (allpaths.cpp:2703)
+    ├─ copyObject(subquery)                 -- 在副本上推入, 不改写原查询树 (:2714)
+    ├─ subquery_is_pushdown_safe()          -- 整个子查询级安全检查 (定义 :3402)
     │    ├─ recurse_pushdown_safe()         -- 递归集合操作树各分支
     │    ├─ check_output_expressions()      -- 标记 unsafeColumns[]: 集合函数/
     │    │                                     volatile/DISTINCT ON 非保留列
@@ -623,11 +631,11 @@ set_subquery_pathlist()                     (allpaths.cpp)
     ├─ [rewrite_rule 开启时] judge_predpush_subquery()
     │    └─ predpush_subquery()             -- 增强推入 (见下节)
     └─ 对 rel->baserestrictinfo 逐条:
-         can_push_qual_into_subquery()      -- 单条谓词级检查
+         can_push_qual_into_subquery()      -- 单条谓词级检查 (:2247)
               ├─ rinfo->pseudoconstant      -- 伪常量留在上层 gating 节点
               ├─ rte->security_barrier
               │   && contain_leaky_functions(clause)
-              ├─ qual_is_pushdown_safe()    -- 含子计划/volatile/EXCEPT/PHV 检查
+              ├─ qual_is_pushdown_safe()    -- 含子计划/volatile/EXCEPT/PHV 检查 (:3645)
               ├─ qual_pushdown_in_partialpush()
               └─ has_rownum(subquery)
               ├─ 通过 → subquery_push_qual()  -- 执行推入
@@ -635,7 +643,7 @@ set_subquery_pathlist()                     (allpaths.cpp)
                           执行期作为 SubqueryScan 的 qpquals
 ```
 
-**subquery_push_qual()** (allpaths.cpp) 的三个关键动作:
+**subquery_push_qual()** (allpaths.cpp:3727, 分派 `recurse_push_qual` :3778) 的三个关键动作:
 
 ```cpp
 // 伪代码逻辑 (依据源码整理)
@@ -648,7 +656,7 @@ static void subquery_push_qual(Query* subquery, RangeTblEntry* rte,
     } else {
         // 1. 变量替换: 外层对子查询输出列的引用 (Var)
         //    替换为子查询 targetlist 中的实际表达式
-        //    (ReplaceVarsFromTargetlist; predpush 路径走 trans_lateral_vars)
+        //    (ReplaceVarsFromTargetList; predpush 路径走 trans_lateral_vars)
         qual = replace_vars_with_tlist_exprs(qual);
 
         // 2. 挂接位置: 有聚合/GROUP BY/HAVING → HAVING; 否则 → WHERE
@@ -667,7 +675,7 @@ static void subquery_push_qual(Query* subquery, RangeTblEntry* rte,
 
 ### predpush: rewrite_rule 控制的增强推入
 
-openGauss 在通用推入之外提供了一族把**连接谓词**也参数化推入子查询的能力, 由 `rewrite_rule` 开关控制 (GUC 定义见 `guc.h: rewrite_param` 枚举, 选项名见 `guc_sql.cpp: rewrite_options`):
+openGauss 在通用推入之外提供了一族把**连接谓词**也参数化推入子查询的能力, 由 `rewrite_rule` 开关控制 (GUC 位定义见 `guc.h:398 rewrite_param` 枚举, 选项名表 `guc_sql.cpp:243 rewrite_options[]`):
 
 | rewrite_rule 取值 | 行为 |
 |---|---|
@@ -676,12 +684,12 @@ openGauss 在通用推入之外提供了一族把**连接谓词**也参数化推
 | `predpushforce` | 强制推入 subplanrestrictinfo 中的谓词 (SUBQUERY_PARAM) |
 | `partialpush` | 与部分推入相关的安全性配合检查 (qual_pushdown_in_partialpush) |
 
-**源码走读** (均在 allpaths.cpp):
+**源码走读** (行号为本树实测; 最后一项不在 allpaths.cpp, 原档案"均在 allpaths.cpp"的表述已修正):
 
-- `judge_predpush_subquery()`: 入口闸门——要求 rel 为基表级 (RELOPT_BASEREL/RELOPT_OTHER_MEMBER_REL)、非递归 CTE 场景、流引擎可用 (check_stream_support) 等
-- `extract_predpush_equivclause()`: 从等价类中提取可推入的候选谓词
-- `predpush_subquery()`: 把 joininfo/baserestrictinfo 中的等值连接谓词经 `collect_lateral_vars` + `trans_lateral_vars` (变量层级转换) 后以 `levelsup=1` 推入子查询
-- `build_alternative_rel()`: 为"推入/不推入"两种形态各建一个 RelOptInfo, 让代价模型自行选择
+- `judge_predpush_subquery()` (allpaths.cpp:2658): 入口闸门——要求 rel 为基表级 (RELOPT_BASEREL/RELOPT_OTHER_MEMBER_REL)、非递归 CTE 场景 (hasRecursion / is_under_recursive_cte)、流引擎可用 (check_stream_support, streamplan.cpp:81) 等
+- `extract_predpush_equivclause()` (allpaths.cpp:2469): 从等价类中提取可推入的候选谓词
+- `predpush_subquery()` (allpaths.cpp:2539): 把 joininfo/baserestrictinfo 中的等值连接谓词经 `collect_lateral_vars` (:2377) + `trans_lateral_vars` (:2322, 变量层级转换) 后以 `levelsup=1` 推入子查询
+- `build_alternative_rel()` (planrewrite.cpp:1027, 调用点 allpaths.cpp:2822): 为"推入/不推入"两种形态各建一个 RelOptInfo, 让代价模型自行选择
 
 ### 与社区 PG 的差异点
 
@@ -744,13 +752,13 @@ RESET rewrite_rule;
 
 **文件**: `src/gausskernel/optimizer/rewrite/rewriteHandler.cpp`
 
-**调用链**:
+**调用链** (rewriteHandler.cpp):
 
 ```
-QueryRewrite()                          -- 重写器主入口
-    ├─ Step 1: RewriteQuery()           -- 先应用所有非 SELECT 规则
+QueryRewrite()                          -- 重写器主入口 (rewriteHandler.cpp:4362)
+    ├─ Step 1: RewriteQuery()           -- 先应用所有非 SELECT 规则 (:3754)
     │       (INSERT/UPDATE/DELETE 的 INSTEAD 规则, 可裂变出多个查询)
-    └─ Step 2: fireRIRrules()           -- 对每个查询应用 RIR 规则
+    └─ Step 2: fireRIRrules()           -- 对每个查询应用 RIR 规则 (:2217)
              (RIR = Retrieve-Instead-of-Retrieve, 即 ON SELECT 规则)
 ```
 
@@ -760,10 +768,11 @@ QueryRewrite()                          -- 重写器主入口
 2. `RTE_SUBQUERY` 条目: 递归进入其子查询继续找视图 (嵌套展开的来源之一)
 3. `RTE_RELATION` 且 relkind 为普通视图: 收集其 CMD_SELECT 规则
 4. 物化视图 (`RELKIND_MATVIEW`) 直接跳过——它按表对待, 不展开
-5. **递归防护**: `activeRIRs` 链表记录展开路径上的 relid, 视图自引用 (直接或间接) 时报 "infinite recursion detected in rules"
-6. 此外递归处理 cteList (WITH 内的查询) 与 hasSubLinks 的子链接 (经 fireRIRonSubLink)
+5. **递归防护**: `activeRIRs` 链表记录展开路径上的 relid, 视图自引用 (直接或间接) 时报 "infinite recursion detected in rules" (rewriteHandler.cpp:2331)
+6. 此外递归处理 cteList (WITH 内的查询) 与 hasSubLinks 的子链接 (经 fireRIRonSubLink, :2194)
+7. 物化视图跳过点在本树为 rewriteHandler.cpp:2268; `restrict_nonsystem_relation_kind` 拦截报错位于 :1928-1930
 
-`ApplyRetrieveRule()` 的核心动作 (视图真正被替换的地方):
+`ApplyRetrieveRule()` (rewriteHandler.cpp:1899) 的核心动作 (视图真正被替换的地方):
 
 ```cpp
 // 伪代码逻辑 (依据源码整理)
@@ -776,7 +785,7 @@ static Query* ApplyRetrieveRule(Query* parsetree, RewriteRule* rule,
     //    原 RTE 继续展开为数据来源 (配合 rewriteTargetView 处理可更新视图)
     // 4. copyObject 规则体 + AcquireRewriteLocks 加锁
     // 5. fireRIRrules(rule_action) —— 递归展开视图中的视图 (嵌套视图!)
-    // 6. 关键替换:
+    // 6. 关键替换 (本树 rewriteHandler.cpp:2092-2095):
     rte = rt_fetch(rt_index, parsetree->rtable);
     rte->rtekind = RTE_SUBQUERY;                    // 关系 → 子查询
     rte->relid = InvalidOid;
@@ -826,9 +835,9 @@ SELECT * FROM v_top10 WHERE customer_id = 1;
 
 ### 与社区 PG 的差异点
 
-1. **B 兼容模式 (Oracle 语法) 的 SQL Security 选项**: openGauss 6.0.0 的 `ApplyRetrieveRule` 对 `DB_IS_CMPT(B_FORMAT)` 的视图检查 definer/invoker 选项 (`RelationHasViewSecurityDefinerOption` / `RelationHasViewSecurityInvokerOption`), B 兼容库中视图默认按 definer 权限检查, 并经 `viewSecurityPassDown` 把 checkAsUser 传递给展开后的全部 RTE。社区 PG 只有 `security_invoker` 一个视图选项且默认 definer, 没有这条 B_FORMAT 分支。
+1. **B 兼容模式 (Oracle 语法) 的 SQL Security 选项**: openGauss 6.0.0 的 `ApplyRetrieveRule` 对 `DB_IS_CMPT(B_FORMAT)` 的视图检查 definer/invoker 选项 (`RelationHasViewSecurityDefinerOption` / `RelationHasViewSecurityInvokerOption`, 定义于 utils/rel.h:482 / :493; 调用点 rewriteHandler.cpp:2036-2047), B 兼容库中视图默认按 definer 权限检查, 并经 `viewSecurityPassDown` (rewriteHandler.cpp:303) 把 checkAsUser 传递给展开后的全部 RTE。社区 PG 只有 `security_invoker` 一个视图选项且默认 definer, 没有这条 B_FORMAT 分支。
 2. **非系统视图展开闸门**: `restrict_nonsystem_relation_kind` 打开后, 非 system catalog 范围的视图直接拒绝展开 (报 "Access to non-system view ... is restricted")——这是 openGauss 的安全加固项, 社区 PG 无对应行为, 升级/迁移现场遇到该报错优先查这个 GUC。
-3. **分布式形态下的 RLS 绑定**: `ENABLE_MULTIPLE_NODES` 编译宏下行级安全策略仅在 CN 上绑定 (IS_PGXC_COORDINATOR 判定); 单机版 (含 VastBase 单机) 行为与社区一致。
+3. **分布式形态下的 RLS 绑定**: `ENABLE_MULTIPLE_NODES` 编译宏下行级安全策略仅在 CN 上绑定 (rewriteHandler.cpp:2372-2375: `SupportRlsOnNode = IS_PGXC_COORDINATOR`); 单机版 (含 VastBase 单机) 行为与社区一致。
 4. 展开顺序与递归防护逻辑 (activeRIRs) 与社区 PG 同源, 嵌套视图、视图自引用报错行为一致。
 
 ---
@@ -846,21 +855,22 @@ openGauss 中这一步集中在两个位置:
 
 ### 源码走读
 
-**planner.cpp: preprocess_expression** 的处理序列 (每个表达式必经):
+**planner.cpp: preprocess_expression** (planner.cpp:2085) 的处理序列 (每个表达式必经, 行号为本树实测):
 
 ```
 preprocess_expression(root, expr, kind)
-    ├─ flatten_join_alias_vars()      -- 消解 JOIN 输出列别名变量
-    ├─ eval_const_expressions()       -- 常量折叠 + 布尔化简 + AND/OR 平坦化
+    ├─ flatten_join_alias_vars()      -- 消解 JOIN 输出列别名变量 (:2103)
+    ├─ eval_const_expressions()       -- 常量折叠 + 布尔化简 + AND/OR 平坦化 (:2120)
     │                                   (第 7 节专题, 同时承担布尔化简)
-    ├─ canonicalize_qual()            -- [仅 EXPRKIND_QUAL] qual 规范化
-    ├─ SS_process_sublinks()          -- SubLink → SubPlan
-    └─ make_ands_implicit()           -- [仅 EXPRKIND_QUAL] 显式 AND → 隐式 AND 列表
+    ├─ canonicalize_qual()            -- [仅 EXPRKIND_QUAL] qual 规范化 (:2126)
+    ├─ SS_process_sublinks()          -- SubLink → SubPlan (:2136)
+    └─ make_ands_implicit()           -- [仅 EXPRKIND_QUAL] 显式 AND → 隐式 AND 列表 (:2154)
 ```
 
-`prepqual.cpp: canonicalize_qual` 做的是**规范化**而非分配律展开: 嵌套 AND/OR 拍平 (AND 下不再有 AND)、子句排序定序。它明确**不做** OR-of-AND 到 AND-of-OR 的分配转换——文件头注释说明这类转换已交给 eval_const_expressions 在更合适的上下文处理。
+`prepqual.cpp: canonicalize_qual` (prepqual.cpp:270) 做的是**规范化**而非分配律展开。本树中它实际只做一件事: 调 `find_duplicate_ors` (prepqual.cpp:447) 在 OR-of-AND 树顶层提升冗余子子句。
+> 修正说明: 原档案写它"嵌套 AND/OR 拍平、子句排序定序", 6.0.0 树实为否——文件注释 (prepqual.cpp:252-263) 明确: 扁平化已假定由 eval_const_expressions 完成 (本函数不再自带拍平逻辑), 而 AND-of-OR/OR-of-AND 强制转换因实际收益有限被放弃, 并非"交给 eval_const_expressions 处理"。
 
-**prepqual.cpp: negate_clause** —— NOT 消解 (第 4 节谓词推入源码分析里已展示德摩根分支), 除布尔德摩根外还处理:
+**prepqual.cpp: negate_clause** (prepqual.cpp:70) —— NOT 消解 (第 4 节谓词推入源码分析里已展示德摩根分支), 除布尔德摩根外还处理:
 
 ```sql
 -- NOT 消解的典型改写
@@ -872,14 +882,14 @@ NOT NOT x            →  x
 
 **util/clauses.cpp: eval_const_expressions_mutator** 的 `T_BoolExpr` 分支承担布尔代数化简:
 
-- `simplify_or_arguments()`: 参数逐一化简, 常量 true 短路整个 OR (forceTrue), 常量 false 剔除, 重复参数去重, 全空 → false
-- `simplify_and_arguments()`: 对称地, 常量 false 短路 (forceFalse), 常量 true 剔除
+- `simplify_or_arguments()` (clauses.cpp:3474): 参数逐一化简, 常量 true 短路整个 OR (forceTrue), 常量 false 剔除, 重复参数去重, 全空 → false
+- `simplify_and_arguments()` (clauses.cpp:3579): 对称地, 常量 false 短路 (forceFalse), 常量 true 剔除
 - `NOT_EXPR`: 先化简参数再交给 `negate_clause()` 尝试消掉 NOT
 - 单一剩余参数时脱掉 AND/OR 外壳直接返回内层
 
-**util/clauses.cpp: simplify_boolean_equality** —— 布尔等式/不等式改写: `x = true → x`, `x = false → NOT x` (对 `=`/`<>` 且操作数为布尔常量时)。
+**util/clauses.cpp: simplify_boolean_equality** (clauses.cpp:3676) —— 布尔等式/不等式改写: `x = true → x`, `x = false → NOT x` (对 `=`/`<>` 且操作数为布尔常量时)。
 
-**util/orclauses.cpp: extract_restriction_or_clauses** —— 从**连接级 OR 子句**中拆取单表限制子句: `(a.x=1 AND b.y=2) OR (a.x=3 AND b.y=4)` 这种 OR-of-AND 连接条件, 每个同表子合取可以抽成 `a.x IN (1,3)` / `b.y IN (2,4)` 形式的限制 OR 子句 (extract_or_clause / consider_new_or_clause), 为索引扫描开路。这是与谓词推入互补的"OR 分解"通道。
+**util/orclauses.cpp: extract_restriction_or_clauses** (orclauses.cpp:71) —— 从**连接级 OR 子句**中拆取单表限制子句: `(a.x=1 AND b.y=2) OR (a.x=3 AND b.y=4)` 这种 OR-of-AND 连接条件, 每个同表子合取可以抽成 `a.x IN (1,3)` / `b.y IN (2,4)` 形式的限制 OR 子句 (extract_or_clause :156 / consider_new_or_clause :248), 为索引扫描开路。这是与谓词推入互补的"OR 分解"通道。
 
 ### 可验证示例
 
@@ -918,7 +928,7 @@ SELECT * FROM orders WHERE amount > 100 OR 1 = 2;
 ### 与社区 PG 的差异点
 
 1. 主体化简链 (canonicalize_qual / negate_clause / simplify_*_arguments / simplify_boolean_equality) 与社区 PG 同源同行为, 社区对应文件为 src/backend/optimizer/prep/prepqual.c 与 util/clauses.c。
-2. openGauss 的 `orclauses.cpp` 在社区中同样存在 (extract_restriction_or_clauses), 但 openGauss 另以 `sql_beta_param` 的 `EXTRACT_PUSHDOWN_OR_CLAUSE` 位 (guc.h) 控制相关增强, 开关粒度不同。
+2. openGauss 的 `orclauses.cpp` 在社区中同样存在 (extract_restriction_or_clauses), 但 openGauss 另以 `sql_beta_param` 的 `EXTRACT_PUSHDOWN_OR_CLAUSE` 位 (guc.h:432) 控制相关增强, 开关粒度不同。
 3. 涉及 stable/volatile 函数的化简边界, openGauss 有独家白名单 (见第 7 节 pre_evaluate_func), 因此"哪些函数调用会在计划期被吃掉"两边结论不同, 不能按社区 PG 的经验照搬。
 
 ---
@@ -946,22 +956,22 @@ SELECT * FROM orders WHERE amount > 100 OR 1 = 2;
 
 **入口族** (同一 mutator 的四种上下文包装):
 
-- `eval_const_expressions()`: 标准入口, `estimate=false`, 只做安全转换——由 preprocess_expression 对所有表达式调用
-- `eval_const_expressions_params()`: 调用方自带绑定参数
-- `estimate_expression_value()`: `estimate=true` 估算模式, 放宽两点——非 CONST 标记的绑定 Param 也代入首值、STABLE 函数也折叠, 仅用于选择率估算, 不进最终计划
-- `eval_const_expression_value()`: openGauss 独有, 服务 set 用户自定义变量场景
+- `eval_const_expressions()` (clauses.cpp:2372): 标准入口, `estimate=false`, 只做安全转换——由 preprocess_expression 对所有表达式调用
+- `eval_const_expressions_params()` (clauses.cpp:2387): 调用方自带绑定参数
+- `estimate_expression_value()` (clauses.cpp:2435): `estimate=true` 估算模式, 放宽两点——非 CONST 标记的绑定 Param 也代入首值、STABLE 函数也折叠, 仅用于选择率估算, 不进最终计划
+- `eval_const_expression_value()` (clauses.cpp:2405): openGauss 独有, 服务 set 用户自定义变量场景
 
 **核心 mutator**: `eval_const_expressions_mutator()`, 按节点类型分派:
 
-- `T_Param`: 绑定参数代入 (PARAM_EXTERN + pflags 带 PARAM_FLAG_CONST 时换成 Const; openGauss 的 ENABLE_CACHEDPLAN_MGR 惰性绑定路径在此短路, 见差异点)
+- `T_Param`: 绑定参数代入 (PARAM_EXTERN + pflags 带 PARAM_FLAG_CONST 时换成 Const, clauses.cpp:2526; openGauss 的 ENABLE_CACHEDPLAN_MGR + params_lazy_bind 惰性绑定路径在 :2510 短路, 见差异点)
 - `T_FuncExpr` / `T_OpExpr`: 统一交给 `simplify_function()` 处理
 - `T_BoolExpr`: 布尔代数化简 (第 6 节已述)
 - `T_DistinctExpr` / `T_NullTest` / `T_BooleanTest` / `T_CaseExpr` / `T_CoalesceExpr` 等: 各自的 NULL 语义专项化简 (如 CoalesceExpr 首个非 NULL 常量参数直接成为结果)
 
 **simplify_function()** 的三条化简策略 (函数级):
 
-1. **执行求值**: `evaluate_function()` —— 满足上表安全边界时, 经 `evaluate_expr()` 启动一次真实的函数执行, 结果封成 Const。拦截条件包括: proretset (集合返回)、返回 RECORD、层级查询函数 (IsHierarchicalQueryFuncOid)、strict + NULL 输入 (直接得 NULL Const)、provolatile 检查
-2. **支持函数改写**: pg_proc 的 protransform 挂了 SupportRequestSimplify 支持函数时, 请求其生成等价替换树 (如时间函数的区间改写)
+1. **执行求值**: `evaluate_function()` —— 满足上表安全边界时, 经 `evaluate_expr()` 启动一次真实的函数执行, 结果封成 Const。拦截条件包括: proretset (集合返回)、返回 RECORD、层级查询函数 (IsHierarchicalQueryFuncOid, clauses.cpp:4323)、strict + NULL 输入 (直接得 NULL Const)、provolatile 检查
+2. **支持函数改写**: pg_proc 的 protransform 注册了 SupportRequestSimplify 支持函数时, 请求其生成等价替换树 (clauses.cpp:3782-3808; 如时间函数的区间改写)
 3. **函数体内联**: `inline_function()` —— 单条 `SELECT expr` 形体的 SQL 函数, 直接把函数体表达式替换进调用点, 消除一次函数调用开销; 递归内联由 active_fns 列表防环
 
 ### 可验证示例
@@ -1001,14 +1011,16 @@ EXPLAIN (COSTS OFF) EXECUTE p(2);
 
 ### 与社区 PG 的差异点
 
-1. **STABLE 函数预求值白名单 (openGauss 独有)**: `clauses.cpp` 中的 `pre_evaluate_func[]` 数组 + `is_safe_simplify_func()` 把 current_schema / current_user / session_user / current_database / pg_client_encoding 这组 **STABLE 甚至 VOLATILE** 标记的函数在常规计划期就预求值成常量, 另对 concat/concat_ws 做了参数类型相关的特判。社区 PG 中 STABLE 函数只有估算模式才折叠——这意味着 openGauss/VastBase 上**计划缓存 (prepared statement 复用) 遇到这组函数时, 折叠值固化在通用计划里**, 现场排查"改了 search_path 但计划没变"类问题时先想到这条。
-2. **惰性参数绑定**: `T_Param` 分支里 `ENABLE_CACHEDPLAN_MGR` + `params_lazy_bind` 时直接返回 Param 副本不做代入——openGauss 计划缓存子系统为了跨参数复用刻意保留参数节点, 社区 PG 无此路径。
-3. `eval_const_expression_value()` 与 `simplify_select_into_expression()` 为 openGauss 独有入口, 服务用户自定义变量与 SELECT INTO 变量绑定场景。
+1. **STABLE 函数预求值白名单 (openGauss 独有)**: `clauses.cpp` 中的 `pre_evaluate_func[]` 数组 (clauses.cpp:4212) + `is_safe_simplify_func()` (:4219) 把 current_schema / current_user / session_user / current_database / pg_client_encoding 这组 **STABLE 甚至 VOLATILE** 标记的函数在常规计划期就预求值成常量, 另对 concat/concat_ws 做了参数类型相关的特判。社区 PG 中 STABLE 函数只有估算模式才折叠——这意味着 openGauss/VastBase 上**计划缓存 (prepared statement 复用) 遇到这组函数时, 折叠值固化在通用计划里**, 现场排查"改了 search_path 但计划没变"类问题时先想到这条。
+2. **惰性参数绑定**: `T_Param` 分支里 `ENABLE_CACHEDPLAN_MGR` + `params_lazy_bind` (clauses.cpp:2510) 时直接返回 Param 副本不做代入——openGauss 计划缓存子系统为了跨参数复用刻意保留参数节点, 社区 PG 无此路径。
+3. `eval_const_expression_value()` (clauses.cpp:2405) 与 `simplify_select_into_expression()` (:2462) 为 openGauss 独有入口, 服务用户自定义变量与 SELECT INTO 变量绑定场景。
 4. 折叠的安全边界主表 (IMMUTABLE/strict+NULL/SRF/RECORD 拒绝) 与社区 PG 完全一致, 两者对 `WHERE 1/0` 报错时机、`now()` 不折叠等可观察行为相同。
 
 ---
 
 ## 版本注记
+
+- 已逐项源码对账（2026-11-30，基线 openGauss-server-v6.0.0 本机树）：核 74 条，修正 7 处（SubLink 定义位置 parsenodes.h→primnodes.h:614/:627，lefthand 字段在本树不存在，枚举补 NOT_EXISTS_SUBLINK/CTE_SUBLINK；is_simple_subquery 检查实为合并条件含 sortClause/groupingSets/hasForUpdate；canonicalize_qual 不做拍平与排序、仅 find_duplicate_ors；build_alternative_rel 在 planrewrite.cpp:1027 非 allpaths.cpp；ReplaceVarsFromTargetList 拼写；汇总第 4 条"合取范式化"表述），补行级锚 50 余处，无 ⚓待锚 项。
 
 - 2026-11-05: 补写第 4~7 节 (谓词推入 / 视图展开 / 表达式优化 / 常量表达式折叠) 及本注记; 原文在约 500 行处截断, 谓词推入一节 "WHERE amount > 100;" 断例一并补齐。
 - 源码基线: openGauss-server-v6.0.0, 路径前缀 `src/gausskernel/optimizer/` (openGauss 实际布局; 社区 PG 对应 `src/backend/optimizer/`, 两者目录结构不同, 文件名以本文标注为准)。
@@ -1025,7 +1037,8 @@ EXPLAIN (COSTS OFF) EXECUTE p(2);
    与输出表达式检查共同把关；security_barrier 视图阻断推入
 3. 视图展开=ON SELECT 规则（_RETURN）→RTE_SUBQUERY 替换，fireRIRrules 递归
    遍历、activeRIRs 防环；UPDATE/DELETE 目标视图走 rewriteTargetView
-4. 表达式规范化只做合取范式化（canonicalize_qual），不做分配律展开；OR 子句
+4. 表达式规范化 canonicalize_qual 只做 OR-of-AND 树的冗余子子句提升
+   （find_duplicate_ors），不做分配律展开、不再自带 AND/OR 拍平；OR 子句
    拆取走 orclauses.cpp（EXTRACT_PUSHDOWN_OR_CLAUSE，beta 开关）
 5. 常量折叠的安全边界=IMMUTABLE/strict+NULL/STABLE 白名单（pre_evaluate_func）；
    计划缓存场景慎用 STABLE 预折叠（固化风险）

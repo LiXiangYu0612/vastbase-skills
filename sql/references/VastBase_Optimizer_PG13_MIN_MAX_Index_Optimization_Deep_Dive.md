@@ -3,9 +3,9 @@
 ## 📚 文档信息
 
 - **特性名称**: MIN/MAX Index Optimization (极值索引优化)
-- **PostgreSQL版本**: PostgreSQL 13引入
+- **PostgreSQL版本**: 非 PG 13 特性（2026-11-30 对账修正：MIN/MAX 经索引优化是 PostgreSQL 早期已有特性，PG 10.23 树即有 `planagg.c` 的 `preprocess_minmax_aggregates`（planagg.c:75），远早于 PG 13；原 Release Notes 引文与 commit a4e8f4b9f4b3 经对账不成立）
 - **Oracle对应特性**: Index Fast Full Scan / Min/Max Optimization
-- **VastBase支持度**: ⚠️ 待验证
+- **VastBase支持度**: ✅ 支持（2026-11-30 源码对账：openGauss 6.0.0 树携带完整 planagg 实现——`preprocess_minmax_aggregates` planagg.cpp:76、`optimize_minmax_aggregates` planagg.cpp:217，由 planner.cpp:3205/3429 调用）
 - **学习价值**: ⭐⭐⭐⭐⭐ (极高 - 简单但高效)
 - **文档版本**: v1.0
 - **创建日期**: 2026-04-18
@@ -55,6 +55,8 @@ B-tree索引已按索引列排序
 
 ## 📖 PostgreSQL 13 Release Notes
 
+> **⚠️ 对账修正（2026-11-30）**：本节引文与 Commit 信息经与 PG 10/13 官方树对账不成立——PG 13 Release Notes 无此条目（该优化在 PG 10 及更早已存在），commit a4e8f4b9f4b3 无法核实。本节以下内容仅作历史档案保留，勿引用。
+
 ### 官方说明
 
 PostgreSQL 13 Release Notes:
@@ -81,6 +83,8 @@ PostgreSQL 13 Release Notes:
 ---
 
 ## 🔍 PostgreSQL源码分析
+
+> **⚠️ 对账修正（2026-11-30）**：本节"源码位置/数据结构/触发逻辑/执行流程/Cost 计算"中的专属符号 `MinMaxAggPath`（文中所列字段）、`create_minmax_agg_path`、`IsMinMaxAgg`、`cost_minmax_agg`、`cost_minmax_index_scan`、`ExecIndexMinMax` 及 `index->tree_height` 在 openGauss 6.0.0 与 PG 13 树中均不存在（全树检索无命中），属转写虚构；`execIndexing.c` 亦不在 openGauss 目录布局中。openGauss 6.0.0 真实实现为 `MinMaxAggInfo`（relation.h:2108-2119，字段 aggfnoid/aggsortop/target/subroot/path/pathcost/param/aggref），入口在 `src/gausskernel/optimizer/plan/planagg.cpp`；真实锚点：`preprocess_minmax_aggregates` planagg.cpp:76、`optimize_minmax_aggregates` planagg.cpp:217、`make_agg` createplan.cpp:7827、`cost_agg` costsize.cpp:2668、`cost_index` costsize.cpp:980。以下内容仅作原理示意，禁作源码依据。
 
 ### 源码位置
 
@@ -110,6 +114,8 @@ src/backend/executor/
 ### 关键数据结构
 
 #### 1. MinMaxAggPath (优化器路径)
+
+> **对账修正（2026-11-30）**：openGauss 6.0.0 优化器无 `MinMaxAggPath`，对应结构为 `MinMaxAggInfo`（src/include/nodes/relation.h:2108-2119）；本段所列字段（aggstrategy/aggcosts/is_min/indexoid）为虚构。
 
 ```c
 // src/backend/nodes/pathnodes.h
@@ -866,9 +872,11 @@ LIMIT 1;
 ### 关键要点
 
 1. **MIN/MAX优化是Postgres 13特性**: 通过索引直接获取极值，避免全表扫描
+   （对账修正 2026-11-30：非 PG 13 特性，PG 10.23 已有 planagg.c 实现）
 2. **性能提升极显著**: 可达900-1000倍提升 (无WHERE条件时)
 3. **适用场景简单**: MIN/MAX聚合 + 对应索引
 4. **VastBase待验证**: 需要测试是否支持
+   （对账修正 2026-11-30：openGauss 6.0.0 树已确认携带 planagg.cpp 完整实现，支持该优化）
 5. **通用改写方案**: LIMIT 1 + ORDER BY (效果相当)
 
 ### 研究价值
@@ -885,3 +893,7 @@ LIMIT 1;
 **创建日期**: 2026-04-18  
 **最后更新**: 2026-04-18  
 **版本**: v1.0
+
+## 版本注记
+
+- **源码对账状态（2026-11-30 全库审计）**：已逐项对账 openGauss 6.0.0 树及 PG 10.23/13.23 官方树（核 12 条，修正 5 处）。核心结论：MIN/MAX 索引优化非 PG 13 特性（PG 10.23 已有 planagg.c:75），openGauss 6.0.0 确认支持（planagg.cpp:76 `preprocess_minmax_aggregates`、planagg.cpp:217 `optimize_minmax_aggregates`、planner.cpp:3205/3429 调用点），VastBase 支持度由"待验证"改判"支持"；`MinMaxAggPath`（所列字段）/`create_minmax_agg_path`/`cost_minmax_agg`/`ExecIndexMinMax`/`tree_height` 全树检索无命中，`MinMaxAggInfo` 才是 openGauss 真实结构（relation.h:2108-2119）；真实锚点 `make_agg` createplan.cpp:7827、`cost_agg` costsize.cpp:2668、`cost_index` costsize.cpp:980；openGauss 目录布局 pathnode.cpp/tlist.cpp 在 optimizer/util/ 非 optimizer/path/，execIndexing.c 不存在。无未决项。

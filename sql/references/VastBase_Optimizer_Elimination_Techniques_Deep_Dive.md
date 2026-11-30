@@ -171,6 +171,8 @@ SELECT COUNT(*) FROM locations;
 - **VastBase 3.0.8-**: ❌ 不支持基于外键约束的Join Elimination
 - **VastBase 3.0.8+**: ✅ 支持基于外键约束的Join Elimination (需要`rewrite_rule='fkey_join_elimination'`)
 
+**源码对账说明（2026-11-30）**: `fkey_join_elimination` 在 openGauss 6.0.0 开源树全树检索零命中，为 VastBase 定制位（2026-11-30 真机 HINT 全集确认，见 internals/query-rewrite.md 差集表）。开源基线不存在基于外键约束的连接消除：`analyzejoins.cpp` 的 `remove_useless_joins`（analyzejoins.cpp:55，调用点 planmain.cpp:231）仅做外连接消除，判定过程不读取外键约束。3.0.8 版本分界断言维持实测口径，未在开源树复核。
+
 #### 测试环境
 ```sql
 -- VastBase G100 V3.0.8+ 测试环境
@@ -592,8 +594,9 @@ RESET rewrite_rule;
 ```
 
 **⚠️ 注意**:
-- `distinctelim` **不存在**！VastBase不支持DISTINCT消除
-- DISTINCT优化需要手动改写SQL
+- `distinctelim` 这一取值名**不存在**（openGauss 6.0.0 开源树全树零命中），原文"VastBase 不支持 DISTINCT 消除"的绝对表述已修正
+- 修正说明（2026-11-30 源码对账）：rewrite_rule 存在功能等价位 `remove_redundant_distinct_group_by`（合法取值见 guc_sql.cpp:256；位定义 guc.h:411，判定位 guc.h:470），默认不启用（默认值仅 MAGIC_SET，guc_sql.cpp:3098）。启用后在 IN 子查询上拉时去除冗余 DISTINCT（subselect.cpp:2045-2049）；约束推导（主键/UNIQUE/外键）型 DISTINCT 消除在开源树仍无实现
+- 源码对账说明（2026-11-30）：rewrite_rule 合法取值全集为 none/lazyagg/magicset/partialpush/uniquecheck/disablerep/intargetlist/predpush/predpushnormal/predpushforce/disable_pullup_expr_sublink/enable_sublink_pullup_enhanced/remove_redundant_distinct_group_by（guc_sql.cpp:243-256）；`fkey_join_elimination`、`order_by_elimination` 不在其中（开源树零命中，为 VastBase 定制位，真机 HINT 全集确认，见 internals/query-rewrite.md 差集表）；`magicset` 默认启用属实（guc_sql.cpp:3098）
 
 ---
 
@@ -752,6 +755,8 @@ ORDER BY category, price;
 **VastBase版本支持情况**:
 - **VastBase 3.0.8-**: ❌ 不支持子查询排序消除
 - **VastBase 3.0.8+**: ✅ 支持子查询排序消除 (需要`rewrite_rule='order_by_elimination'`)
+
+**源码对账说明（2026-11-30）**: `order_by_elimination` 在 openGauss 6.0.0 开源树全树检索零命中，为 VastBase 定制位（真机 HINT 全集确认，见 internals/query-rewrite.md 差集表）。开源基线中带 ORDER BY 的子查询不满足上拉条件——`is_simple_subquery` 见 `subquery->sortClause` 即拒绝上拉（prepjointree.cpp:1755），同条件另见 `is_grouping_subquery`（prepjointree.cpp:1705），因此 Sort 节点保留，与文中 "3.0.8- 执行计划" 形态一致；3.0.8+ 的消除行为维持实测口径，未在开源树复核。
 
 #### 测试案例1: 子查询排序消除 (核心案例)
 
@@ -991,6 +996,8 @@ SET enable_seqscan = off;
 SET enable_bitmapscan = on;
 SET enable_seqscan = on;
 ```
+
+源码对账说明（2026-11-30）: `enable_seqscan`、`enable_bitmapscan` 为 openGauss 6.0.0 真实 GUC 且默认开启（guc_sql.cpp:677、guc_sql.cpp:721，默认值均 true）。
 
 #### 方案4: 创建覆盖索引
 
@@ -1323,6 +1330,8 @@ HashAggregate  (cost=..)
 
 **结论**: VastBase不支持基于外键约束的DISTINCT消除
 
+源码对账说明（2026-11-30）: 该负向断言与开源树一致——openGauss 6.0.0 全树无基于外键/唯一约束推导的 DISTINCT 消除实现，唯一的 DISTINCT/GROUP BY 去除路径是 IN 子查询上拉（`remove_redundant_distinct_group_by`，subselect.cpp:2036，调用点 subselect.cpp:2143），且需启用 `rewrite_rule=remove_redundant_distinct_group_by`；默认配置下 HashAggregate 保留的计划形态与开源基线行为一致。
+
 ---
 
 ### 3.4 性能影响量化
@@ -1564,6 +1573,8 @@ HashAggregate  (cost=..)
 
 **结论**: VastBase 3.0.9 **不支持**GROUP BY消除
 
+修正说明（2026-11-30 源码对账）: 对文中测试形态（顶层查询）该结论与开源树一致——openGauss 6.0.0 无约束推导型 GROUP BY 消除实现；但不应外推到全部场景：启用 `rewrite_rule=remove_redundant_distinct_group_by` 后，IN 子查询内无聚合/窗口函数/HAVING/grouping sets/limitClause 的冗余 GROUP BY 会被去除（subselect.cpp:2056-2062）。
+
 #### 测试案例2: MIN/MAX优化
 
 ```sql
@@ -1695,6 +1706,8 @@ FROM products;
 - VastBase 3.0.8是重要版本分界线
 - Join Elimination和Sort Elimination都需要启用rewrite_rule
 - 默认情况下这些优化未启用,需要手动配置
+
+源码对账说明（2026-11-30）: 表中配置名 `fkey_join_elimination`、`order_by_elimination` 在 openGauss 6.0.0 开源树零命中（VastBase 定制位，真机 HINT 全集确认）；"默认未启用"与开源基线一致——rewrite_rule 默认值仅 MAGIC_SET（guc_sql.cpp:3098），`remove_redundant_distinct_group_by` 位默认不在其中。表中"VastBase 不完全支持/不支持 DISTINCT、GROUP BY Elimination"的表述已按 §3.3、§4.3 的对账结论收窄（IN 子查询路径存在去除机制，需显式启用）。
 
 ### 5.2 VastBase优化器缺陷总结
 
@@ -2005,3 +2018,7 @@ $$ LANGUAGE plpgsql;
 **创建日期**: 2026-04-18  
 **作者**: xiang  
 **基于**: Oracle 12c/19c + VastBase G100 V3.0.9
+
+## 版本注记
+
+- **源码对账状态（2026-11-30 全库审计）**：已逐项源码对账（基线 openGauss-server 6.0.0 开源树）。核 7 条：rewrite_rule GUC 定义与默认值（magicset 默认启用，guc_sql.cpp:3090/3098）、rewrite_rule 合法取值全集（guc_sql.cpp:243-256）、enable_seqscan 与 enable_bitmapscan 存在且默认开启（guc_sql.cpp:677/721）、带 ORDER BY 的子查询不满足上拉条件故 Sort 保留（prepjointree.cpp:1755/1705）、`distinctelim` 取值名不存在（全树零命中）、约束推导型连接/DISTINCT/GROUP BY 消除在开源树无实现（remove_useless_joins 仅做外连接消除，analyzejoins.cpp:55）、IN 子查询冗余 DISTINCT/GROUP BY 去除路径（subselect.cpp:2036/2143）。修正 2 处：§1.9 "VastBase 不支持 DISTINCT 消除"绝对表述（rewrite_rule 存在 `remove_redundant_distinct_group_by` 位，默认未启用）、§4.3 "不支持 GROUP BY 消除"的外推（IN 子查询路径可去除冗余 GROUP BY）。未决 3 项：`fkey_join_elimination` 与 `order_by_elimination` 应属 VastBase 定制位（开源树零命中；真机 HINT 全集确认为 VastBase 定制位）、3.0.8 版本分界与消除行为断言未在开源树复核（VastBase 闭源侧，维持实测口径）。SQL 示例、执行计划实测产物、Oracle 对照按约定未核。

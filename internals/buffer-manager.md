@@ -69,7 +69,7 @@ INIT_BUFFERTAG → BufTableHashCode
 - **候选链取空重试**：最多 5 轮，退避 1ms 倍增至 BgWriterDelay 封顶
   （ENABLE_INCRE_CKPT+多 pagewriter 时）；**双计数器
   get_buf_num_candidate_list / get_buf_num_clock_sweep = "pagewriter 供给 vs
-  前台自扫"占比**〔负向实锤：全树检索无 SQL/视图出口，仅内核内部原子计数——
+  前台自扫"占比**〔负向定论：全树检索无 SQL/视图出口，仅内核内部原子计数——
   AWR 不直出，实机观察需 perf/gdb〕
 - **备库限制**：standby 只在 shared_buffers_fraction×NBuffers 范围内转时钟
   （避免扫全池）；扫不到时份额 +0.1 动态上调——防 Startup 进程内 ERROR

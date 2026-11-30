@@ -1,11 +1,11 @@
-# 备份恢复演练与翻车形态（backup-restore-drill.md）
+# 备份恢复演练与失败形态（backup-restore-drill.md）
 
 ## 概述
 
 > 服务分类：backup-recovery（实操层）+ troubleshooting（恢复失败救火）。
 > 2026-11-15 生产测试机全流程演练：vb_probackup 2.4.2（PG9.2.4 系内核），
 > 实例 7.4G/4626MB PGDATA、archive_mode=off。一条链走完
-> **init→全量→增量→链恢复→起库→对账→时点恢复边界**，沿途 13 个翻车形态
+> **init→全量→增量→链恢复→起库→对账→时点恢复边界**，沿途 13 个失败形态
 > 全部实测收录；PITR 边界与"可恢复上限"判读口径在此定论。
 > 演练对象是测试机；生产演练照抄配方前先核磁盘与窗口。
 
@@ -25,20 +25,20 @@ vb_probackup restore -B /tmp/vbdrill --instance <inst> -D /tmp/vbrestore -i <增
 # ⑤ 时点恢复边界实验：--time 见形态⑪⑫
 ```
 
-## 十三翻车形态（按阶段全录，2026-11-15 实测）
+## 十三失败形态（按阶段全录，2026-11-15 实测）
 
 ### 备份阶段
 
-| # | 形态 | 实锤与处置 |
+| # | 形态 | 实证与处置 |
 |---|---|---|
 | ① | **数据目录里非 vastbase 属主残留文件**（本次=root 的 postgresql.conf.ro_bak_*，历次实验遗留） | 报错真身=第一行 `Cannot open file "...": Permission denied`；**随后三连 `Interrupted during WAL streaming` 是次生噪音，极易误诊成 WAL/复制问题——判读规则：先看第一条 ERROR 再定性**。处置=chown 回实例用户 |
-| ② | **vb_probackup 有内置限速**：`-r max-rate`，默认 90MB/s 已启用 | 运行 INFO：`Data transmission rate limiting has been enabled, current maxrate: 90.00 MB/s`。⚠ 推翻此前"基线无任何限速参数"推断（开源源码选项表≠交付二进制），backup-window-performance 已同步翻案。备份窗口预算按 90MB/s 默认值核，不匹配就 `-r` 显式定 |
-| ③ | **增量模式只剩 FULL/PTRACK** | `-b PAGE`/`-b DELTA`/`-b INCREMENT` 全部 `invalid backup-mode`；二进制字符串表与实测一致=交付版只留两种。从开源 gs_probackup 文档平移增量模式=直接翻车 |
+| ② | **vb_probackup 有内置限速**：`-r max-rate`，默认 90MB/s 已启用 | 运行 INFO：`Data transmission rate limiting has been enabled, current maxrate: 90.00 MB/s`。⚠ 推翻此前"基线无任何限速参数"推断（开源源码选项表≠交付二进制），backup-window-performance 已同步修正。备份窗口预算按 90MB/s 默认值核，不匹配就 `-r` 显式定 |
+| ③ | **增量模式只剩 FULL/PTRACK** | `-b PAGE`/`-b DELTA`/`-b INCREMENT` 全部 `invalid backup-mode`；二进制字符串表与实测一致=交付版只留两种。从开源 gs_probackup 文档平移增量模式=直接失败 |
 | ④ | 常开监控/采样器=增量体积下限 | 4.6G 实例仅插 2 行，一次 PTRACK 仍传 285MB/18s——采样器持续写脏系统表；增量体积预期别按业务写入量算 |
 
 ### 恢复阶段
 
-| # | 形态 | 实锤与处置 |
+| # | 形态 | 实证与处置 |
 |---|---|---|
 | ⑤ | restore 自动执行 gs_guc | 输出 `Success to perform gs_guc!`——恢复产物含 GUC 改写副作用，审计时别当异常 |
 | ⑥ | **log_directory 是绝对路径** | 恢复实例日志直接写进**原实例的日志目录**（/data/vblogs/.../dn_6001）——混日志+排障错位；起库前必改本地路径 |
@@ -48,7 +48,7 @@ vb_probackup restore -B /tmp/vbdrill --instance <inst> -D /tmp/vbrestore -i <增
 
 ### 起库与时点恢复
 
-| # | 形态 | 实锤与处置 |
+| # | 形态 | 实证与处置 |
 |---|---|---|
 | ⑩ | gs_ctl 单机模式不认 `-Z datanode` | 报 `--coordinator and --datanode option are not supported on single node mode`；单机直接 `gs_ctl start -D <dir>` |
 | ⑪ | **`--time` 时点恢复只从归档区 `wal/<inst>/` 连续取段** | STREAM 备份的 WAL 躺在各备份目录 database/pg_xlog/ 内；archive_mode=off 时归档区空 → `WAL segment ... is absent` 断粮。**救急路径：把备份内 pg_xlog 段手工 cp 进 wal/<inst>/ 可推进**（本次实测 3A/3C 补入后继续走，直至再缺备份后的段） |
@@ -78,14 +78,14 @@ vb_probackup restore -B /tmp/vbdrill --instance <inst> -D /tmp/vbrestore -i <增
   单机模式、archive_mode=off、实例 7.4G。其他版本/形态（集中式带 replconninfo、
   开归档实例）行为待遇到时回灌⚓。
 - 与 `pitr-mechanism.md`（机制层：RestoreArchivedFile/时间线/回放同源）互补：
-  本文件是工具层实操与翻车形态。
+  本文件是工具层实操与失败形态。
 
 ## 来源
 
 - 生产测试机全流程演练（2026-11-15）：两次失败全量（形态①）+ 成功全量
   TOJR1N + PTRACK TOJR7F + 链恢复 + 15432 起库对账 + 三轮 --time 实验
   （间隙时刻/备份后时刻/补段救急）+ `Recovery can be done up to` 上限句式。
-- 联动：`backup-window-performance.md`（限速结论已按②翻案同步）、
+- 联动：`backup-window-performance.md`（限速结论已按②修正同步）、
   `pitr-mechanism.md`（机制层）、`../troubleshooting/startup-failure.md`
   （配置 FATAL 族）。
 

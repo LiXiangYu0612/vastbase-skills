@@ -49,7 +49,7 @@ PID"，allow_autovacuum_cancel 控制）——vacuum 让路重跑，业务不等
   睡眠比例；**analyze 每采样行也打 vacuum_delay_point**（analyze.cpp 采样
   循环内），所以 analyze 慢同样可能是限流而非表大
 - naptime 轮询周期内每库派 worker（autovacuum_max_workers 并发上限）
-- 表级跳过日志实锤=**权限族文案** `skipping "<表>" --- only … can vacuum it`
+- 表级跳过日志实证=**权限族文案** `skipping "<表>" --- only … can vacuum it`
   （vacuum.cpp:2055-2093 五种变体）+ 分区跳过（autovacuum.cpp:2143）；
   **锁不可得族文案已抓**〔✅ 2026-11-05〕：
   `skipping vacuum of "<表>" --- lock not available`（vacuum.cpp:2285，

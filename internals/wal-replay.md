@@ -39,7 +39,7 @@
 flags）hash 取余入 SPSC 队列；事务类日志不分发由 Startup 串行回放；
 PageRedoWorker 消费。
 
-**依赖同步封装（redo_item.h:42-43 实锤）**：
+**依赖同步封装（redo_item.h:42-43 实证）**：
 - `sharewithtrxn`（true=PageRedoWorker 回放它并等 Startup 完成才继续）：如事务
   内建多表后回滚，清无效页由 worker 做、unlink 由 Startup 做，需同步
 - `blockbytrxn`（true=Startup 等对应 worker 回放完才推进最大连续 LSN）：

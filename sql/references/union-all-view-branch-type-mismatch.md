@@ -45,7 +45,7 @@
 1. **计划指纹**：`Subquery Scan on <视图>` + 顶层 `Filter: (<视图>.<列> = <常量>)` +
    `Rows Removed by Filter` 巨大 + Append 下全分支 Seq Scan。
 2. **裸 numeric 信号**：视图列是裸 numeric 而基表都是 numeric(p,0)。注意：这只能证明
-   "分支类型不齐"——**仅 typmod 不齐是无害的**（判定不比 typmod，照样展平下推），基类型
+   "分支类型不齐"——**仅 typmod 不齐是无害的**（判定不比 typmod，仍会展平下推），基类型
    不齐才致命。区分手段见下条。
 3. **`\d` 与 `pg_get_viewdef()` 都不显示这个隐式 cast**（三引擎实测）——不能靠它们排除。
 4. **定论手段 = 逐分支类型对账**（判"有没有"必须全量）：

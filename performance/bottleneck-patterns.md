@@ -69,12 +69,12 @@ implicitly-correlated metric 思想；分叉结论本身以各形态取证链既
 
 | 错误类 | 内核链路（机制解释入口） |
 |---|---|
-| 认证失败（Invalid username/password） | `internals/connection-lifecycle.md`：ClientAuthentication（auth.cpp:350）失败即断链，**基线无认证失败延迟/锁定 GUC（负向实锤）**——应用侧重试即风暴，库侧无防线 |
+| 认证失败（Invalid username/password） | `internals/connection-lifecycle.md`：ClientAuthentication（auth.cpp:350）失败即断链，**基线无认证失败延迟/锁定 GUC（负向定论）**——应用侧重试即风暴，库侧无防线 |
 | 唯一键冲突（duplicate key） | `internals/index-btree.md`：唯一索引插入路径检查；应用侧批量重试/无去重逻辑时放大 |
 | 权限错误（permission denied / superuser） | `internals/error-fatal-mechanics.md`（报错家族）+ `performance/parameters.md`；多为监控账号配置缺口=监控盲区，优先修 |
 | 会话超时被踢（Session unused timeout） | `internals/connection-lifecycle.md`（session_timeout 生命周期）+ `admin/g100-standard-params.md`（标准 30min 对照） |
 | 连接被管理命令断开（terminating connection） | `internals/connection-lifecycle.md`；与管理员操作/超时策略关联取证 |
-| PANIC / FATAL 宕库级 | `internals/error-fatal-mechanics.md`：PANIC 分派点（elog.cpp）→ 最高优先，一切分析让位 |
+| PANIC / FATAL 宕库级 | `internals/error-fatal-mechanics.md`：PANIC 分派点（elog.cpp:797-807，elevel≥PANIC 即 abort()，postmaster 收 SIGABRT 后杀其余 backend）→ 最高优先，一切分析让位 |
 
 ## 多源时间轴对齐
 
@@ -89,7 +89,7 @@ implicitly-correlated metric 思想；分叉结论本身以各形态取证链既
 - 判定特征：DB CPU 高或 OS busy 高，r 队列持续>N
 - 取证：OS r vs 逻辑核数 → Time Model CPU_TIME/DB_TIME（方向）→ SQL ordered by
   CPU Time → Callstack 前台采样热点 → Load Profile executions（频次型还是单次贵）
-  → db_proc nvcswch（CPU 争抢实锤佐证，判读见 linux/cpu.md 切换节）
+  → db_proc nvcswch（CPU 争抢实证佐证，判读见 linux/cpu.md 切换节）
 - 定论：r>核数 + CPU 榜 SQL 占比高 + CPU_TIME/DB_TIME 高 = SQL 拖 CPU
 - 误判防范：CPU 高但 Iowait 也高 → 不是 CPU 不足，是 IO 慢拖高 sys（转形态 3）
 
@@ -130,7 +130,8 @@ implicitly-correlated metric 思想；分叉结论本身以各形态取证链既
   - **重量级（行锁/表锁/事务锁）**：ASP waitchain（root_block_sessid 直给持锁者与
     受害 SQL）→ Long Transaction Monitor（谁持锁久）→ SQL 榜同表 DML → Object
     Activity 热点对象 → logrpt 死锁/锁超时
-  - **轻量级（LWLOCK）**：ASP 无阻塞关系（waitchain 不管用）→ Callstack 前台 LWLock
+  - **轻量级（LWLOCK）**：ASP 无阻塞关系（waitchain 不管用；block_sessionid 仅重量级
+    锁路径填充，pgstat.cpp:3864）→ Callstack 前台 LWLock
     栈（Wait Event+PID+SQL+Stack）→ se/源码函数核对争什么资源、谁放大它
 - 定论：长事务+热点对象+锁等待三合 = 业务长事务持锁（重量级）；无长事务但轻锁高 =
   内核级热点（如 BufferContent=热点块，配对象榜定位热块），根因到源码层
@@ -143,11 +144,14 @@ implicitly-correlated metric 思想；分叉结论本身以各形态取证链既
   operatorMemKB 估算）→ Session Memory Summary + Max Session Memory → OS 换页
 - 定论：Temp Spill 的原因要分清，**不能一律归"work_mem 小"**（机制见
   `internals/operator-memory.md`）：①配额不足（算子配额 < 工作集）；②全局水位
-  （gs_sysmemory_busy 时未超配额也提前落盘）；③数据倾斜（大分组排序/哈希集 >
+  （gs_sysmemory_busy 判定（memprot.cpp:122）时未超配额也提前落盘，落盘闸
+  tuplesort.cpp:554/tuplestore.cpp:725）；③数据倾斜（大分组排序/哈希集 >
   任何合理配额，调参无效只能改写）。★对带估算配额（operatorMemKB>0）的算子，
-  **调 work_mem 可能不生效**（估算优先）。**调大 work_mem 是下策**：先改 SQL/
+  **调 work_mem 可能不生效**（估算优先：operatorMemKB>0 时 SET_NODEMEM 取估算值
+  而非 work_mem，executor.h:114-117）。**调大 work_mem 是下策**：先改 SQL/
   计划消扫描、消倾斜；必须调就按算子级核算——配额单位=计划节点（算子），安全边界
-  = 并发查询数×每查询算子数×配额，以 operatorMaxMem（弹性上限）而非 work_mem 为准
+  = 并发查询数×每查询算子数×配额，以 operatorMaxMem（弹性上限，nodeAgg.cpp:2344-2346）
+  而非 work_mem 为准
   （以 Max Session Memory 实测单查询内存为锚反推算子数）
 
 ### 7. 内存压力与上下文泄漏
@@ -229,6 +233,7 @@ implicitly-correlated metric 思想；分叉结论本身以各形态取证链既
 
 - 形态判定基于 vb_tool 2026-10 版章节结构；章节增删时锚点同步更新
 - 内核机制结论基于 openGauss 6.0.0 源码基线（G100 V3 档）
+- 内核级结论已补行级锚（2026-11-30），锚 5 个（auth.cpp:350 复核无误）
 
 ## 来源
 

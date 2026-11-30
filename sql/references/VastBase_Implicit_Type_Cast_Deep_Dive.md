@@ -142,7 +142,7 @@ SELECT * FROM t WHERE a = '123';  -- 字符串字面量 vs INT列
 
 **机理**: PSU8 起这类等值比较把两侧统一提升为 NUMERIC（`a::NUMERIC = '123'::NUMERIC`），
 INT 列上的 btree 索引无法服务包裹了 `::NUMERIC` 的列表达式——不只是转换开销，
-是索引直接不可用，计划翻车量级可到全表扫描。
+是索引直接不可用，计划劣化量级可到全表扫描。
 
 **处置**:
 1. **2.2.15 PSU11 建议默认开启 `vb_enable_int_varchar_eq_int`**（恢复旧行为，官方建议口径）

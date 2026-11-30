@@ -56,7 +56,7 @@ ps 字母的权威来源是内核 `task_state_array`（fs/proc/array.c:127-143�
   "We're lying here"）——cgroup freezer 冻住的任务在 ps 里也是 D，判读
   cgroup 冻结案（cgroup.md）时别当成 IO 卡。
 
-**版本注记（实拉对账）**：v3.10 的 `task_state_array` 是 **R S D T t Z X x K
+**版本注记（实拉对账）**：signal.c:721/728/734/904、sched.h:2978/2981/2983 各锚 **2026-11-30 已对 v7.1-rc4 全文复验通过**（两文件全文已入本地镜像，此后可本地复核）；v3.10 的 `task_state_array` 是 **R S D T t Z X x K
 W P**——**没有 I**，且 Z/X 顺序反着、K(wakekill)/W(waking) 老字母还在
 （array_v3.10.c:135-147）；**I 字母 v4.19 起才有**（array_v4.19.c:143，
 TASK_NOLOAD 位 v4.19 sched.h:84）。CentOS 7（3.10）机器上 ps 看不到 I 是
@@ -183,10 +183,10 @@ top 采到 D 的概率 ≈ 线程 D 占空比 = **每秒进入 D 次数 × 单�
   （fs/proc/base.c:3323/:3669 两处注册）——State/nvcsw/wchan 每线程
   独立一份，前文连续性差分、占空比、正常性判定**全部是线程粒度**
 
-**★用户态漏斗大坑**：plain `ps -e | grep '^D'` 只读 /proc/PID/stat = **主
+**★用户态漏斗误判点**：plain `ps -e | grep '^D'` 只读 /proc/PID/stat = **主
 线程（leader）状态**——多线程进程（VastBase 整库一个进程、几十个 worker
 线程，comm=worker）里的业务 D **全部漏掉**，只看到 leader 的 S，造成
-"全库无 D"假象。【工程口径】（procps 源码未落本地，结论确定）。正确姿势：
+"全库无 D"假象。【工程口径】（procps 源码未落本地，结论确定）。正确做法：
 
 ```bash
 ps -eLo stat,wchan:32,tid,comm | grep '^D'          # 全机线程视图

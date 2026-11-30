@@ -951,3 +951,7 @@ GROUP BY p.product_type;
 
 **文档维护**: 本文档随着VastBase版本更新和实战案例积累持续优化
 **反馈渠道**: 遇到问题请记录到vastbase-sql-cases目录供后续分析
+
+## 版本注记
+
+- **源码对账状态（2026-11-30 全库审计）**：已逐项源码对账（2026-11-30，基线 openGauss-server-v6.0.0）：通读全文，本篇为纯 SQL 手工改写指南，不含源码级断言（无 GUC 名、无 rewrite_rule/sql_beta_feature 位、无 planner/transform 函数引用），故核 0 条、修正 0 处、无未决项；不适用补锚。第 2.2 节 place_group_by/no_place_group_by 为 Oracle Hint，属 Oracle 行为对照，不属本树源码断言；"VastBase 优化器不支持 GROUP BY Placement"为特性支持结论，本树中也无对应改写实现（与该结论一致）。

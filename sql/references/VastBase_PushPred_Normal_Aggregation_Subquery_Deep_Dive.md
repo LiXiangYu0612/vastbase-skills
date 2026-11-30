@@ -17,10 +17,12 @@ WHERE a.b = e.b;
 **关键配置参数**:
 ```sql
 -- 需要启用rewrite_rule
-SET rewrite_rule = 'magicset,pushprednormal';
+SET rewrite_rule = 'magicset,predpushnormal';
 -- magicset: 默认启用,不要去掉
--- pushprednormal: 关键参数,控制谓词推入
+-- predpushnormal: 关键参数,控制谓词推入
 ```
+
+> **⚠️ 对账修正（2026-11-30）**：本文原写法 `pushprednormal` 经 openGauss 6.0.0 树核实为**无效值**，rewrite_rule 的枚举表（src/common/backend/utils/misc/guc/guc_sql.cpp:243-256 `rewrite_options[]`）中只有 `predpushnormal`（对应 PRED_PUSH_NORMAL，另有 predpush/predpushforce/partialpush），全树检索字符串 `pushprednormal` 零命中——原配置会直接报错。下文所有 `pushprednormal` 已统一修正为 `predpushnormal`。
 
 ---
 
@@ -52,9 +54,9 @@ FROM outer_table a,
 WHERE a.b = e.b;
 ```
 
-### 1.2 pushprednormal的作用
+### 1.2 predpushnormal的作用
 
-**pushprednormal负责将连接谓词推入子查询的WHERE条件**:
+**predpushnormal负责将连接谓词推入子查询的WHERE条件**:
 
 **重写后效果**:
 ```sql
@@ -157,7 +159,7 @@ FROM outer_table a,
 WHERE a.b = e.b;
 
 -- 正确做法: 不推入,使用HASH JOIN
-SET rewrite_rule = 'magicset';  -- 去掉pushprednormal
+SET rewrite_rule = 'magicset';  -- 去掉predpushnormal
 ```
 
 **2. 低选择性列关联**
@@ -215,7 +217,7 @@ SET rewrite_rule = 'magicset';
 -- Time: ~5秒
 
 -- 推入(NEST LOOP)
-SET rewrite_rule = 'magicset,pushprednormal';
+SET rewrite_rule = 'magicset,predpushnormal';
 -- Cost: 100万 × 50 (索引扫描) = 5000万
 -- Time: ~150秒
 -- 性能下降: 30倍!
@@ -234,7 +236,7 @@ SET rewrite_rule = 'magicset';
 -- Time: ~5秒
 
 -- 推入(NEST LOOP)
-SET rewrite_rule = 'magicset,pushprednormal';
+SET rewrite_rule = 'magicset,predpushnormal';
 -- Cost: 100 × 50 (索引扫描) = 5000
 -- Time: ~0.5秒
 -- 性能提升: 10倍
@@ -423,7 +425,7 @@ SET enable_nestloop = off;  -- 强制不用nestloop
 EXPLAIN ANALYZE <your_query>;
 
 -- 策略2: 推入
-SET rewrite_rule = 'magicset,pushprednormal';
+SET rewrite_rule = 'magicset,predpushnormal';
 SET enable_nestloop = on;
 EXPLAIN ANALYZE <your_query>;
 
@@ -475,7 +477,7 @@ WHERE a.b = e.b;
 -- Actual Time: 60000 ms
 
 -- 推入: 100次索引扫描 → Time: 2秒
-SET rewrite_rule = 'magicset,pushprednormal';
+SET rewrite_rule = 'magicset,predpushnormal';
 EXPLAIN ANALYZE
 SELECT a.b, e.sum_c
 FROM outer_table a,
@@ -510,7 +512,7 @@ WHERE a.b = e.b;
 -- Actual Time: 10000 ms
 
 -- 推入: 30万次索引扫描 → Time: 150秒
-SET rewrite_rule = 'magicset,pushprednormal';
+SET rewrite_rule = 'magicset,predpushnormal';
 EXPLAIN ANALYZE
 SELECT a.b, e.sum_c
 FROM outer_table a,
@@ -551,7 +553,7 @@ WHERE a.b = e.b;
 -- Actual Time: 300000 ms ❌
 
 -- 推入: 500次索引扫描 → Time: 15秒
-SET rewrite_rule = 'magicset,pushprednormal';
+SET rewrite_rule = 'magicset,predpushnormal';
 EXPLAIN ANALYZE
 SELECT a.b, e.sum_c
 FROM outer_table a,
@@ -571,26 +573,35 @@ WHERE a.b = e.b;
 
 ### 8.1 关键源码位置
 
+> **⚠️ 对账修正（2026-11-30）**：本小节原引用的 `rewriteMagicSet.cpp`、`rewritePushPred.cpp` 两个文件及 `createMagicSetQuery()`/`isMagicSetNeeded()`/`push_down_predicate()`/`can_push_predicate()`/`check_nestloop_safety()` 五个函数在 openGauss 6.0.0 树中**均不存在**（全树检索零命中）。真实锚点如下。
+
 **1. Magic Set实现**
 ```
-openGauss/server/src/optimizer/rewrite/rewriteMagicSet.cpp
-- createMagicSetQuery(): 创建magic set重写查询
-- isMagicSetNeeded(): 判断是否需要magic set
+src/gausskernel/optimizer/plan/subselect.cpp
+- MAGIC_SET 开关判据：subselect.cpp:5679、5876
+  （(u_sess->attr.attr_sql.rewrite_rule & MAGIC_SET) && permit_from_rewrite_hint(root, MAGIC_SET)）
 ```
 
-**2. 谓词推入**
+**2. predpushnormal 谓词推入**
 ```
-openGauss/server/src/optimizer/rewrite/rewritePushPred.cpp
-- push_down_predicate(): 谓词推入主函数
-- can_push_predicate(): 判断谓词是否可推入
-- check_nestloop_safety(): 检查NEST LOOP安全性
+src/gausskernel/optimizer/path/allpaths.cpp:2816
+- ENABLE_PRED_PUSH_NORMAL(root) 分支：子查询按 SUBQUERY_RESULT 方式
+  走 set_subquery_path()（不可参数化推入时的保守路径）；
+  宏定义见 src/include/utils/guc.h:455-457。
 ```
 
 **3. Cost估算**
 ```
-openGauss/server/src/optimizer/plan/costsize.c
-- cost_nestloop(): NEST LOOP cost计算
-- cost_hashjoin(): HASH JOIN cost计算
+src/gausskernel/optimizer/path/costsize.cpp
+- initial_cost_nestloop(): costsize.cpp:2976；final_cost_nestloop(): costsize.cpp:3079
+- initial_cost_hashjoin(): costsize.cpp:3763；final_cost_hashjoin(): costsize.cpp:4024
+```
+
+**4. rewrite_rule 参数**
+```
+- 枚举值表 rewrite_options[]：src/common/backend/utils/misc/guc/guc_sql.cpp:243-256
+  （含 predpushnormal/predpush/predpushforce/partialpush，无 pushprednormal）
+- GUC 定义：guc_sql.cpp:3090
 ```
 
 ### 8.2 Cost计算公式
@@ -623,12 +634,12 @@ where:
 
 ### DO ✅
 
-1. **小表驱动场景使用pushprednormal**
+1. **小表驱动场景使用predpushnormal**
    ```sql
    -- 外表 < 1000行
    -- 关联列高选择性
    -- 内表有索引
-   SET rewrite_rule = 'magicset,pushprednormal';
+   SET rewrite_rule = 'magicset,predpushnormal';
    ```
 
 2. **OLTP点查询场景**
@@ -651,10 +662,10 @@ where:
 
 ### DON'T ❌
 
-1. **大表关联不要使用pushprednormal**
+1. **大表关联不要使用predpushnormal**
    ```sql
    -- 外表过滤后 > 20万行
-   -- 必须去掉pushprednormal
+   -- 必须去掉predpushnormal
    SET rewrite_rule = 'magicset';
    ```
 
@@ -698,14 +709,14 @@ where:
 
 ```sql
 -- 场景1: OLTP系统(小表点查询)
-ALTER DATABASE SET rewrite_rule = 'magicset,pushprednormal';
+ALTER DATABASE SET rewrite_rule = 'magicset,predpushnormal';
 
 -- 场景2: OLAP系统(大表关联)
 ALTER DATABASE SET rewrite_rule = 'magicset';
 
 -- 场景3: 混合负载(会话级配置)
 -- OLTP会话
-SET rewrite_rule = 'magicset,pushprednormal';
+SET rewrite_rule = 'magicset,predpushnormal';
 
 -- OLAP会话
 SET rewrite_rule = 'magicset';
@@ -763,7 +774,7 @@ SELECT should_push_pred(
 
 ## 总结
 
-这个案例完美体现了"没有银弹"原则: **pushprednormal在合适场景是神器,在错误场景是灾难**!
+这个案例完美体现了"没有银弹"原则: **predpushnormal在合适场景是神器,在错误场景是灾难**!
 
 **关键要点**:
 1. ✅ 不是外表总行数,而是**外表过滤后的行数**
@@ -773,3 +784,9 @@ SELECT should_push_pred(
 5. ✅ **子查询聚合本身慢**可能推入反而更快(案例3)
 
 只有综合考虑这些因素,才能做出正确的优化决策!
+
+---
+
+## 版本注记
+
+- **源码对账状态（2026-11-30 全库审计）**：已逐项对账 openGauss 6.0.0 树（核 9 条，修正 3 处）。核心结论：本文核心配置值 `pushprednormal` 为无效枚举值，已全篇修正为 `predpushnormal`（guc_sql.cpp:243-256 `rewrite_options[]`，全树检索 `pushprednormal` 零命中）；`rewriteMagicSet.cpp`/`rewritePushPred.cpp` 及所列五个函数全树不存在，第八节已重写为真实锚点（Magic Set 判据 subselect.cpp:5679/5876、predpushnormal 分支 allpaths.cpp:2816、宏 guc.h:455、cost_nestloop/cost_hashjoin 拆分为 initial/final 两段 costsize.cpp:2976/3079/3763/4024、GUC 定义 guc_sql.cpp:3090）。实战案例、计划示例与 20 万阈值经验属实测结论，不在对账范围。无未决项。

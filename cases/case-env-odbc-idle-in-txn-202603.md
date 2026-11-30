@@ -20,7 +20,7 @@ Vastbase G100 A 兼容模式（3.0.8.x 档）；应用 ODBC 驱动默认参数�
 3. 报错日志特征对上"SELECT 执行完处于事务中" → 定位：SELECT 开了显式事务，
    30 分钟无提交被参数杀
 4. 驱动差异核对（关键分叉）：JDBC/Python 驱动 compatOracleTxnControl 默认开，
-   **ODBC 默认关** → 只有 ODBC 业务踩坑的原因
+   **ODBC 默认关** → 只有 ODBC 业务受影响的原因
 5. 复现（reproduce_issue1.c，ODBC + SQL_AUTOCOMMIT_OFF + SET
    idle_in_transaction_session_timeout='10s' + SELECT + sleep 25s）：报错与
    现场一致

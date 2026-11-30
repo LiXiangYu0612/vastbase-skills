@@ -929,3 +929,7 @@ WHERE d.status = 'PUBLISHED'
 
 **文档维护**: 本文档随着VastBase版本更新和实战案例积累持续优化
 **反馈渠道**: 遇到问题请记录到vastbase-sql-cases目录供后续分析
+
+## 版本注记
+
+- **源码对账状态（2026-11-30 全库审计）**：已逐项源码对账（2026-11-30，基线 openGauss-server-v6.0.0）：通读全文，本篇为纯 SQL 手工改写指南，不含源码级断言（无 GUC 名、无 rewrite_rule/sql_beta_feature 位、无 planner/transform 函数引用），故核 0 条、修正 0 处、无未决项；不适用补锚。第 8.1 节"VastBase 不支持 PJE/Star Transformation"等为特性支持结论；补一行本树锚定事实：改写目标形态 EXISTS 的执行路径在本树确有支持——EXISTS 经 `convert_EXISTS_sublink_to_join` 转 JOIN_SEMI(subselect.cpp:2212, jointype 分派在 :2348)。

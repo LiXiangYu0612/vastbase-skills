@@ -3,9 +3,9 @@
 ## 📚 文档信息
 
 - **特性名称**: Memoize (Result Reuse Optimization)
-- **PostgreSQL版本**: PostgreSQL 14引入,16增强
+- **PostgreSQL版本**: PostgreSQL 14引入,16增强（2026-11-30 对账确认：PG 13 树 joinpath.c 无 memoize，PG 14.23 有 nodeMemoize.c 与 `enable_memoize` guc.c:1048；PG 16 对 `get_memoize_path` 新增 inner_unique/ppi_serials 限制，"16 增强"属实）
 - **Oracle对应特性**: 无直接对应,类似结果缓存
-- **VastBase支持度**: ❌ 不支持 (需验证)
+- **VastBase支持度**: ❌ 不支持（2026-11-30 源码对账落定：openGauss 6.0.0 全树检索 `memoize`/`MemoizePath`/`enable_memoize`/`nodeMemoize` 均零命中）
 - **迁移难度**: ⭐⭐⭐⭐ (高)
 - **性能提升**: 10-1000倍 (特定场景)
 - **文档版本**: v1.0
@@ -41,6 +41,8 @@
 
 ## 🔍 PostgreSQL源码分析
 
+> **对账锚定（2026-11-30，PG 16.14 官方树）**：本节符号在 openGauss 6.0.0 树全树零命中（不支持 Memoize），在 PG 16.14 树的真实锚点：`get_memoize_path()` joinpath.c:580（原文"joinpath.c:581-655"大体相符）、`cost_memoize_rescan()` costsize.c:2481（原文标注 2509 有误）、`MemoizePath` pathnodes.h:1951、`Memoize` plannodes.h:888、`enable_memoize` guc_tables.c:904。下列源码位置为 PG 布局；openGauss 对应前缀为 `src/gausskernel/`（且均不存在）。
+
 ### 源码位置
 
 ```
@@ -71,12 +73,14 @@ typedef struct MemoizePath
 {
     Path      path;              // 标准Path字段
     Path     *subpath;           // 被缓存的子路径
+    List     *hash_operators;    // 缓存键的 hash 相等操作符 (对账修正 2026-11-30: 原文缺此字段)
     List     *param_exprs;       // 缓存键表达式列表
     bool      singlerow;         // 是否单行缓存
     bool      binary_mode;       // 是否二进制模式
+    double    calls;             // 预期重扫描次数 (对账修正 2026-11-30: 原文缺此字段)
     uint32    est_entries;       // 预估缓存条目数
-    Bitmapset *keyparamids;      // 键参数ID集合
 } MemoizePath;
+// 对账修正（2026-11-30）：真实结构（PG 16.14 pathnodes.h:1951）无 `keyparamids` 字段（该字段仅存在于执行计划节点 Memoize），原文多写。
 ```
 
 #### 2. Memoize (执行计划节点)
@@ -95,6 +99,7 @@ typedef struct Memoize
     uint32    est_entries;       // 预估缓存条目数
     Bitmapset *keyparamids;      // 键参数位图
 } Memoize;
+// 对账锚定（2026-11-30）：与 PG 16.14 plannodes.h:888 结构一致，字段无误。
 ```
 
 ### Memoize触发条件
@@ -142,8 +147,10 @@ get_memoize_path(PlannerInfo *root, RelOptInfo *innerrel,
     if (extra->inner_unique &&
         (inner_path->param_info == NULL ||
          bms_num_members(inner_path->param_info->ppi_serials) < 
-         bms_num_members(innerrel->rel->attr_needed)))
+         list_length(extra->restrictlist)))
         return NULL;
+    // 对账修正（2026-11-30）：原比较右侧误写为 bms_num_members(innerrel->rel->attr_needed)，
+    // PG 16.14 joinpath.c 真实代码为 list_length(extra->restrictlist)。
 
     // 创建Memoize路径
     return create_memoize_path(...);
@@ -713,6 +720,7 @@ ON inner_table(join_key, status, value);
 
 ```c
 // src/backend/optimizer/path/costsize.c:2509
+// 对账修正（2026-11-30）：真实位置为 PG 16.14 costsize.c:2481（注释起于 2468），非 2509。
 static void
 cost_memoize_rescan(PlannerInfo *root, MemoizePath *mpath,
                     Cost *rescan_startup_cost, Cost *rescan_total_cost)
@@ -908,3 +916,7 @@ EXPLAIN (ANALYZE, BUFFERS)
 **创建日期**: 2026-04-18  
 **最后更新**: 2026-04-18  
 **版本**: v1.0
+
+## 版本注记
+
+- **源码对账状态（2026-11-30 全库审计）**：已逐项对账 openGauss 6.0.0 树及 PG 13/14/16 官方树（核 12 条，修正 4 处）。核心结论：Memoize 为 PG 14 引入（PG 13 joinpath.c 零命中，PG 14.23 有 nodeMemoize.c、`enable_memoize` guc.c:1048）、PG 16 增强（`get_memoize_path` 新增 inner_unique/ppi_serials 对 `restrictlist` 的比较）属实；openGauss 6.0.0 确认不支持（全树检索 `memoize` 零命中）；锚定 PG 16.14：`get_memoize_path` joinpath.c:580、`cost_memoize_rescan` costsize.c:2481（原文 2509 修正）、`MemoizePath` pathnodes.h:1951（修正：真实结构含 hash_operators/calls、无 keyparamids）、`Memoize` plannodes.h:888（原文结构无误）、`enable_memoize` guc_tables.c:904；条件 5 比较右侧修正为 `list_length(extra->restrictlist)`。无未决项。

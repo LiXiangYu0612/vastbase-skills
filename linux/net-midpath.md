@@ -36,7 +36,7 @@
 | 4 802.3ad | LACP 聚合 | Aggregator/Partner 段：Partner MAC 全零=**LACP 没协商上（落单）**——交换机侧 eth-trunk 没配 mode lacp 或 miimon 没起；落单=带宽减半+单口过载 |
 | 5/6 tlb/alb | 出/双向负载均衡 | 依赖 ARP 应答操纵，**别在 DB 双活链路用**（ARP 漂移会让交换机 MAC 摇摆） |
 
-- `miimon` 只看链路电口/光口状态，**看不到对端不可达**（网关挂了链路还是
+- `miimon` 只看链路电口/光口状态，**看不到对端不可达**（网关故障链路还是
   up 不切换）；要真探测配 `arp_interval+arp_ip_target=<网关>`
 - 内核锚（v7.1-rc4，2026-11-17 精读）：模式表 bond_options.c:96-99
   （balance-rr/active-backup/xor…）；miimon 链路监控 bond_main.c:2880
@@ -55,6 +55,44 @@
   会话全落同一成员 → **聚合总利用率低但单成员口打满丢包**。指纹：端口级
   丢弃+聚合整体低利用率 → 看逐成员口利用率分布（与 switch-side-logs
   "低利用率丢包"指纹合并判读）
+- **主机侧 bond 同理存在极化**（源码定论，bond_main.c v7.1-rc4，2026-11-30 精读）：
+  `xmit_hash_policy` **默认值为 layer2**（bond_main.c:6086
+  `int xmit_hashtype = BOND_XMIT_POLICY_LAYER2`），layer2 哈希输入**仅 MAC**
+  （:4246 调用 `bond_eth_hash`）——对端 MAC 数量少时（DB 主备复制即单一
+  对端）全部流量固定落于同一成员，聚合带宽无法利用。各策略哈希输入：
+  | 策略 | 输入 | 锚 |
+  |---|---|---|
+  | layer2 | 仅 MAC | :4246 `bond_eth_hash` |
+  | layer2+3 | MAC⊕IP 对 | :4250 eth_hash 后 `bond_ip_hash` 折入 IP（:4218） |
+  | layer3+4 | 端口对⊕IP 对（**丢弃最低位**，规避偶数端口模式 :4226） | :4239 `memcpy(&flow.ports.ports)` |
+  | ICMP 流 | 以 icmp id 代替端口 | :4237 |
+  - **分片不影响保序**：非首片不含端口信息，哈希退化为按 IP 对计算
+    （ports=0，:4226 IP 折叠仍然生效）——同流各分片仍固定落于同一成员，
+    顺序不受影响
+  - **保序性质**：按流哈希（layer2/2+3/3+4 均同）⇒ 单一流固定使用同一
+    成员 ⇒ 发送方向不乱序；**接收方向顺序由对端发送策略独立决定**——
+    对端采用逐包分担（RR/自适应哈希）时下行方向同样乱序，经 dup-ACK
+    触发 fast retransmit【推断级：对端行为，本端不可控】；两端哈希算法
+    不一致**仅影响负载均匀度，不影响顺序**（前提为两端均按流哈希）
+  - mode 0(RR)/1(主备) 不经哈希计算——RR 按包轮转选择成员，**必然乱序**→
+    TCP dup-ACK→fast retransmit（对照：TCP 业务口禁用 RR；RAC 私网为例外
+    =UDP cache fusion 无 dup-ACK 机制且按流哈希无法分摊带宽，Oracle 官方
+    仅推荐 mode 0/1——cluvfy PRVE-00463 判据，
+    docs.oracle.com/en/error-help/db/prve-00463，2026-11-30 核验）
+  - 成员口状态翻动期间，该链路承载的流**瞬时丢包**（switch-side-logs §3.8
+    工程口径）——Retrans 瞬时尖峰与 LACP 事件时间对齐即可归因
+  - **layer2 同样不乱序（源码定论）**：哈希输入为流生存期内的常量——
+    bond_eth_hash:4100-4107 输入=dst MAC[5]⊕src MAC[5]⊕ethertype，同一
+    TCP 流内逐包不变→哈希值恒定→固定落于同一成员→FIFO 保序。**哈希输入
+    选用 MAC 还是端口仅决定流间分摊（均匀度），不改变"同流固定单成员"
+    的性质**。RR 不经哈希计算、按包序轮转选口——:6105 "xmit_hash_policy
+    param is irrelevant" 为旁证；按包轮转叠加成员间排队时延差即产生同流
+    乱序，为 fast retransmit 的成因
+  - **两种 Retrans 机理分诊**：极化属**丢包路径**（单成员口满载→缓冲区
+    丢弃→重传；fast retransmit 低、loss/retrans 高且成员口丢弃计数上升）
+    vs RR 属**乱序路径**（dup-ACK→fast retransmit 升高）。判读：持续性
+    升高按丢包链排查（极化/光模块/缓冲），**仅与 LACP 成员事件时间对齐
+    的尖峰方可归因聚合**；持续性 Retrans 不应归因于聚合模式本身
 
 ### 3. STP/生成树与 MAC 漂移（VRP 判据，推断级）
 
@@ -82,7 +120,7 @@
 
 - 网关 VRRP 主备抖动 → 网关虚拟 MAC 漂移 → 业务间歇断；指纹：抖动时刻
   交换机日志 VRRP 状态翻转/优先级变化；主机侧 `arping <网关>` 两次应答
-  MAC 不同=漂移实锤
+  MAC 不同=漂移实证
 - 网关挂而链路 up：`ping <网关>` 断但 `ethtool` Link up —— 与 bonding
   miimon 盲区同源（§I.1）
 
@@ -231,6 +269,11 @@ ESTABLISHED 态收 RST 每条必 +1 EstabResets（tcp.c:3016 状态直跳计数�
   镜像 `/home/xiang/kernel-src/linux-7.1-rc4-mirror/`（plain 抓取，全树
   未落地）；rp_filter 同（fib_frontend.c 精读）；resolver timeout=5s
   默认值为 glibc 工程定论（glibc 树未落地，标注）
+- **xmit_hash_policy：v7.1-rc4 行级精读（2026-11-30）**，bond_main.c
+  bond_eth_hash:4100/bond_ip_hash:4218/__bond_xmit_hash:4235/默认
+  layer2:6086/RR 策略无意义旁证:6105；RAC 私网
+  绑定模式判据=Oracle 官方错误码页 PRVE-00463（2026-11-30 核；
+  docs.oracle.com/en/error-help/db/prve-00463）
 - VRP 侧（STP 收敛窗/堆叠/Eth-Trunk 命令名/VRRP 日志族）：通用工程口径
   **推断级**，待华为手册/实机输出升级
 - 中间设备 idle timeout 常见区间、迁移 stun、vhost 判读位：工程定论

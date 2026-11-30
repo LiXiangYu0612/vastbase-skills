@@ -36,7 +36,7 @@
   `_stext.._etext`，全帧覆盖 ≥99.9% 才收。GB 级 data 导出用
   ulimit -v + timeout + 落盘三护栏。判例：
   `../cases/case-env-E-sys-spike-archiver-fork-202611.md` 排查链第 2-5 步
-  （含三个判读坑：`grep -cw FORK` 匹配不到下划线粘连的事件名、样本行
+  （含三个判读陷阱：`grep -cw FORK` 匹配不到下划线粘连的事件名、样本行
   $2 是 tid 不带 pid、COMM 合成事件混入统计）
 
 ### 数据库侧采集四事实（VastBase 线程模型，2026-11-05 生产机实测）

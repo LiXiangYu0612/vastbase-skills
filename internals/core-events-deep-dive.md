@@ -110,7 +110,7 @@ AWR 里最高频的六个事件，逐个给出：内核触发路径（file:line�
   同步查 WAL 刷盘是否是上游拖累（XLogWaitFlush 链）；前台出现 = 脏受害者自刷
   （buffer-manager.md 链路），本质是 pagewriter 供给不足
 - **辨析（深读修正）**：后台批次刷脏（pagewriter.cpp:2160 驱动）是常态；
-  **前台出现的完整因果链已在 `buffer-manager.md` 实锤**——BufferAlloc 淘汰到脏页
+  **前台出现的完整因果链已在 `buffer-manager.md` 实证**——BufferAlloc 淘汰到脏页
   且 pagewriter 供给不足时，backend 自刷走单页双写（bufmgr.cpp:3169
   first_version_dw_single_flush，持 single_cxt->flush_lock）。前台出现 = 刷脏跟不上
   淘汰，查 Pagewriter behind/候选链，不是锁本身的问题

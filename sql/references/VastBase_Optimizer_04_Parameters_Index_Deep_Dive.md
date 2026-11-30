@@ -45,26 +45,27 @@ ALTER DATABASE dbname SET seq_page_cost = 1.0;  -- 数据库级别
 **源码分析**:
 
 ```cpp
-// src/backend/utils/misc/guc.c
-// seq_page_cost的定义
+// 6.0.0树实锚: src/common/backend/utils/misc/guc/guc_sql.cpp:2570
+// 注册函数: InitSqlConfigureNamesReal(); openGauss的GUC条目比PG多一个NODE_ALL字段
 
 {
     {"seq_page_cost",
         PGC_USERSET,
+        NODE_ALL,
         QUERY_TUNING_COST,
-        gettext_noop("Sets the planner's estimate of the cost of "
-                     "a sequentially fetched disk page."),
+        gettext_noop("Sets the planner's estimate of the cost of a "
+                     "sequentially fetched disk page."),
         NULL
     },
     &u_sess->attr.attr_sql.seq_page_cost,
-    DEFAULT_SEQ_PAGE_COST,  // 默认值: 1.0
-    0.0,                     // 最小值
+    DEFAULT_SEQ_PAGE_COST,  // 默认值: 1.0 (cost.h:42)
+    0,                       // 最小值
     DBL_MAX,                 // 最大值
     NULL, NULL, NULL
 }
 
 // 使用位置
-// src/gausskernel/optimizer/path/costsize.cpp
+// src/gausskernel/optimizer/path/costsize.cpp:641
 // cost_seqscan函数
 
 void cost_seqscan(Path* path, PlannerInfo* root, 
@@ -152,34 +153,31 @@ SET random_page_cost = 4.0;
 **源码分析**:
 
 ```cpp
-// src/backend/utils/misc/guc.c
+// 6.0.0树实锚: src/common/backend/utils/misc/guc/guc_sql.cpp:2584 (InitSqlConfigureNamesReal)
 {
     {"random_page_cost",
         PGC_USERSET,
+        NODE_ALL,
         QUERY_TUNING_COST,
-        gettext_noop("Sets the planner's estimate of the cost of "
-                     "a non-sequentially fetched disk page."),
-        NULL
-    },
+        gettext_noop("Sets the planner's estimate of the cost of a "
+                    "nonsequentially fetched disk page."),
+        NULL},
     &u_sess->attr.attr_sql.random_page_cost,
-    DEFAULT_RANDOM_PAGE_COST,  // 默认值: 4.0
-    0.0,
+    DEFAULT_RANDOM_PAGE_COST,  // 默认值: 4.0 (cost.h:43)
+    0,
     DBL_MAX,
     NULL, NULL, NULL
 }
 
-// 使用位置
-// cost_index函数
+// 使用位置: src/gausskernel/optimizer/path/costsize.cpp:980
+// 原档案写的 cost_index 签名(Path*+is_indexjoin+indexQuals...)在6.0.0树中不存在,
+// 真实签名为三参数形式, 随机页成本经 get_tablespace_page_costs(costsize.cpp:1070)
+// 取出后按 AM 的 cost estimate(如 selfuncs.cpp btcostestimate)折算:
 
-void cost_index(Path* path, PlannerInfo* root, IndexPath* ipath,
-               bool is_indexjoin, List* indexQuals, 
-               List* indexConditionals)
+void cost_index(IndexPath* path, PlannerInfo* root, double loop_count)
 {
-    // 计算索引扫描的随机I/O成本
-    Cost index_scan_cost = 
-        random_page_cost * numIndexPages;  // 索引页
-        + random_page_cost * numHeapPages; // 堆表页
-    
+    // 索引页与堆表访问的随机I/O成本都在这里折算;
+    // spc_random_page_cost 由 get_tablespace_page_costs(costsize.cpp:1070)取表空间值
     // random_page_cost影响索引扫描的吸引力
     // random_page_cost越高 → 索引扫描越不划算
 }
@@ -252,24 +250,24 @@ SET cpu_tuple_cost = 0.01;
 **源码分析**:
 
 ```cpp
-// src/backend/utils/misc/guc.c
+// 6.0.0树实锚: src/common/backend/utils/misc/guc/guc_sql.cpp:2598 (InitSqlConfigureNamesReal)
 {
     {"cpu_tuple_cost",
         PGC_USERSET,
+        NODE_ALL,
         QUERY_TUNING_COST,
         gettext_noop("Sets the planner's estimate of the cost of "
-                     "processing each row."),
-        NULL
-    },
+                    "processing each tuple (row)."),
+        NULL},
     &u_sess->attr.attr_sql.cpu_tuple_cost,
-    DEFAULT_CPU_TUPLE_COST,  // 默认值: 0.01
-    0.0,
+    DEFAULT_CPU_TUPLE_COST,  // 默认值: 0.01 (cost.h:44)
+    0,
     DBL_MAX,
     NULL, NULL, NULL
 }
 
 // 使用位置
-// cost_seqscan函数
+// cost_seqscan函数 (costsize.cpp:676)
 
 void cost_seqscan(Path* path, PlannerInfo* root, 
                  RelOptInfo* baserel, ParamPathInfo* param_info)
@@ -347,39 +345,30 @@ SET cpu_index_tuple_cost = 0.005;
 **源码分析**:
 
 ```cpp
-// src/backend/utils/misc/guc.c
+// 6.0.0树实锚: src/common/backend/utils/misc/guc/guc_sql.cpp:2626 (InitSqlConfigureNamesReal)
 {
     {"cpu_index_tuple_cost",
         PGC_USERSET,
+        NODE_ALL,
         QUERY_TUNING_COST,
         gettext_noop("Sets the planner's estimate of the cost of "
-                     "processing each index entry."),
-        NULL
-    },
+                    "processing each index entry during an index scan."),
+        NULL},
     &u_sess->attr.attr_sql.cpu_index_tuple_cost,
-    DEFAULT_CPU_INDEX_TUPLE_COST,  // 默认值: 0.005
-    0.0,
+    DEFAULT_CPU_INDEX_TUPLE_COST,  // 默认值: 0.005 (cost.h:45)
+    0,
     DBL_MAX,
     NULL, NULL, NULL
 }
 
-// 使用位置
-// cost_index函数
+// 使用位置: 不在 cost_index, 而在各索引访问方法的 cost estimate 内
+// (selfuncs.cpp:6788 genericcostestimate / selfuncs.cpp:7875 gincostestimate;
+//  btree侧为 btcostestimate_internal, selfuncs.cpp:6830):
+*indexTotalCost += numIndexTuples * num_sa_scans
+    * (u_sess->attr.attr_sql.cpu_index_tuple_cost + qual_op_cost);
 
-void cost_index(Path* path, PlannerInfo* root, IndexPath* ipath,
-               bool is_indexjoin, List* indexQuals, 
-               List* indexConditionals)
-{
-    // 索引扫描的CPU成本
-    Cost indexCorrelation = 0.0;
-    Cost run_cost = 0.0;
-    
-    // 处理索引条目的成本
-    run_cost += cpu_index_tuple_cost * numIndexTuples;
-    
-    // cpu_index_tuple_cost影响索引扫描的吸引力
-    // 较低的cpu_index_tuple_cost → 更倾向于索引扫描
-}
+// cpu_index_tuple_cost影响索引扫描的吸引力
+// 较低的cpu_index_tuple_cost → 更倾向于索引扫描
 ```
 
 **调整场景**:
@@ -444,57 +433,33 @@ SET cpu_operator_cost = 0.0025;
 **源码分析**:
 
 ```cpp
-// src/backend/utils/misc/guc.c
+// 6.0.0树实锚: src/common/backend/utils/misc/guc/guc_sql.cpp:2640 (InitSqlConfigureNamesReal)
 {
     {"cpu_operator_cost",
         PGC_USERSET,
+        NODE_ALL,
         QUERY_TUNING_COST,
         gettext_noop("Sets the planner's estimate of the cost of "
-                     "processing each operator or function."),
-        NULL
-    },
+                    "processing each operator or function call."),
+        NULL},
     &u_sess->attr.attr_sql.cpu_operator_cost,
-    DEFAULT_CPU_OPERATOR_COST,  // 默认值: 0.0025
-    0.0,
+    DEFAULT_CPU_OPERATOR_COST,  // 默认值: 0.0025 (cost.h:46)
+    0,
     DBL_MAX,
     NULL, NULL, NULL
 }
 
-// 使用位置
-// cost_qual_eval函数
+// 使用位置: costsize.cpp:4762 cost_qual_eval / :4785 cost_qual_eval_node,
+// 真正的计费逻辑在 cost_qual_eval_walker(costsize.cpp:4798)。
+// 原档案写的"per_tuple += cpu_operator_cost, 函数按 cpu_operator_cost*参数个数计费"
+// 与 6.0.0 树不符: 实际按 pg_proc.procost(get_func_cost) 乘 cpu_operator_cost 计费,
+// 且 Var/Const/布尔算符计零, ScalarArrayOpExpr 按数组长度一半折算:
 
-void cost_qual_eval(QualCost* cost, List* quals, PlannerInfo* root)
-{
-    cost->startup = 0.0;
-    cost->per_tuple = 0.0;
-    
-    // 评估每个条件
-    foreach qual, quals) {
-        QualCost qual_cost;
-        cost_qual_eval_node(&qual_cost, qual, root);
-        cost->startup += qual_cost.startup;
-        cost->per_tuple += qual_cost.per_tuple;
-    }
-}
+// costsize.cpp:4868 (FuncExpr) / :4872 (OpExpr)
+context->total.per_tuple +=
+    get_func_cost(((FuncExpr*)node)->funcid) * u_sess->attr.attr_sql.cpu_operator_cost;
 
-void cost_qual_eval_node(QualCost* cost, Node* qual, PlannerInfo* root)
-{
-    if (IsA(qual, OpExpr)) {
-        // 操作符表达式
-        cost->per_tuple += cpu_operator_cost;
-        
-        // 递归评估操作数
-        cost_qual_eval_node(cost, (Node*) opexpr->args, root);
-    }
-    else if (IsA(qual, FuncExpr)) {
-        // 函数表达式
-        cost->per_tuple += cpu_operator_cost * funcexpr->args_length;
-        
-        // 递归评估参数
-        cost_qual_eval_node(cost, (Node*) funcexpr->args, root);
-    }
-    // ... 其他节点类型
-}
+// costsize.cpp:4882 (ScalarArrayOpExpr): 乘 estimate_array_length * 0.5
 ```
 
 **调整场景**:
@@ -561,15 +526,18 @@ SELECT id, md5(col1) || '-' || col2 FROM large_table;
 ### 23.2 enable_*开关的代价惩罚机制
 
 ```cpp
-// src/gausskernel/optimizer/path/costsize.cpp
-// 函数: cost_seqscan (其余cost_*函数同理)
+// src/gausskernel/optimizer/path/costsize.cpp:641 cost_seqscan (其余cost_*函数同理)
+// disable_cost 初始化: src/gausskernel/process/threadpool/knl_instance.cpp:66 = 1.0e10
+// disable_cost_enlarge_factor 初始化: knl_instance.cpp:67 = 10
+// 注意: 两值挂在实例级 g_instance.cost_cxt, 不是会话级 u_sess
 
-if (!u_sess->attr.attr_sql.enable_seqscan)
-    startup_cost += disable_cost;   // disable_cost = 1.0e10
+if (!u_sess->attr.attr_sql.enable_seqscan || disable_path)   // costsize.cpp:664-665
+    startup_cost += g_instance.cost_cxt.disable_cost;        // disable_cost = 1.0e10
 
-// openGauss/VastBase在标准PG基础上加了第二重惩罚:
-if (!u_sess->attr.attr_sql.enable_seqscan)
-    path->total_cost *= disable_cost_enlarge_factor的平方;
+// openGauss/VastBase在标准PG基础上加了第二重惩罚 (costsize.cpp:690-691):
+if (!u_sess->attr.attr_sql.enable_seqscan || disable_path)
+    path->total_cost *= (g_instance.cost_cxt.disable_cost_enlarge_factor
+                         * g_instance.cost_cxt.disable_cost_enlarge_factor);  // 10*10=100倍
 ```
 
 ```sql
@@ -610,8 +578,8 @@ ALTER USER app_user SET random_page_cost = 1.1;
 -- 原则:
 -- - 参数解决的是"代价模型失真", 统计信息的问题先ANALYZE
 -- - 一次只调一个参数, 否则归因不清
--- - openGauss/VastBase另有allocate_mem_cost(内存分配计费)等扩展参数,
---   注册同样在guc/guc_sql.cpp, 现场按需查pg_settings确认
+-- - openGauss/VastBase另有allocate_mem_cost(内存分配计费, 默认0.0)等扩展参数,
+--   注册同样在guc/guc_sql.cpp:2612, 现场按需查pg_settings确认
 ```
 
 ---
@@ -628,10 +596,12 @@ ALTER USER app_user SET random_page_cost = 1.1;
 
 ## 版本注记
 
+- 已逐项源码对账（2026-11-30）：核 16 条，修正 6 处（20.2/20.4 cost_index 签名、20.4 cpu_index_tuple_cost 计费位置、20.5 cost_qual_eval 计费模型、23.2 disable_cost 挂载点、4 处 GUC 注册文件路径 guc.c→guc_sql.cpp），其余全部核实为真并补行级锚。
+
 - 2026-11-05 断尾补齐: 本篇原文在500行处截断(截于20.5节cpu_operator_cost的"调整场景"标题后), 本次顺接补完该场景示例, 按目录中已有的第23节标题补写"参数调优实战"一节(调优决策表)。
 - 原目录第21节(规划器开关参数)、第22节(其他优化器参数)的原文未随截断保留, 其核心(enable_*惩罚机制、effective_cache_size)已并入23.1/23.2; 第五部分索引优化(第24~27节)原文未保留, 不虚构重建。
 
 ## 来源
 
-- 源码基线: openGauss-server-v6.0.0。本篇引用: src/common/backend/utils/misc/guc/guc_sql.cpp(InitSqlConfigureNamesReal注册seq_page_cost / random_page_cost / cpu_tuple_cost / allocate_mem_cost / cpu_index_tuple_cost / cpu_operator_cost, InitSqlConfigureNamesBool注册enable_*开关, effective_cache_size注册), src/include/optimizer/cost.h(默认值常量与DEFAULT_EFFECTIVE_CACHE_SIZE=16384页), src/gausskernel/optimizer/path/costsize.cpp(cost_seqscan / cost_index / cost_qual_eval及disable_cost惩罚), knl_instance.cpp(disable_cost = 1.0e10初始化)。
+- 源码基线: openGauss-server-v6.0.0。本篇引用: src/common/backend/utils/misc/guc/guc_sql.cpp(InitSqlConfigureNamesReal注册seq_page_cost:2570 / random_page_cost:2584 / cpu_tuple_cost:2598 / allocate_mem_cost:2612 / cpu_index_tuple_cost:2626 / cpu_operator_cost:2640, effective_cache_size:2235, InitSqlConfigureNamesBool注册enable_*开关), src/include/optimizer/cost.h(默认值常量:42-46与DEFAULT_EFFECTIVE_CACHE_SIZE=16384页:56、DEFAULT_ALLOCATE_MEM_COST=0.0:50), src/gausskernel/optimizer/path/costsize.cpp(cost_seqscan:641 / cost_index:980 / cost_qual_eval:4762 / cost_qual_eval_node:4785 / cost_qual_eval_walker:4798及disable_cost惩罚:665,690), src/gausskernel/process/threadpool/knl_instance.cpp(disable_cost=1.0e10:66 / disable_cost_enlarge_factor=10:67), src/common/backend/utils/adt/selfuncs.cpp(cpu_index_tuple_cost计费:6788,7875;btree侧btcostestimate_internal:6830)。
 - 本篇原文: 2026-04 学习档案(VastBase/openGauss 优化器参数与索引优化超详细深度分析)。

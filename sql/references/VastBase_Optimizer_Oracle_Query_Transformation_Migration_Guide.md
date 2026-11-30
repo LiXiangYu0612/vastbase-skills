@@ -604,3 +604,9 @@ SELECT * FROM detect_oracle_transformation_candidates();
 **参考文档**: 
 - VastBase_Optimizer_Oracle_PJE_Migration_Deep_Dive.md
 - VastBase_Optimizer_Oracle_GROUP_BY_Placement_Migration_Deep_Dive.md
+
+## 版本注记
+
+- **源码对账状态（2026-11-30 全库审计）**：已逐项源码对账（2026-11-30，基线 openGauss-server-v6.0.0）：通读全文，本篇为纯 SQL 手工改写指南，不含 GUC 名、rewrite_rule/sql_beta_feature 位、planner/transform 函数引用等源码级断言，故核 0 条、修正 0 处。
+  - 已回填（2026-11-30）：use_concat 位 204 vb309 Build 9 实测 `SET rewrite_rule` 可接受（会话级验证通过），当前实例默认值不含（默认关）。第 1.2 节矩阵"OR Expansion"行对 VastBase 的准确表述：**存在定制开关 use_concat（默认关），开关开启后优化器全场景未触发（2026-11-24 实测，缺陷候选）**；openGauss 6.0.0 开源基线无此位无实现。
+  - 补一行本树锚定事实：子查询展开/EXISTS 转连接在本树为 `convert_EXISTS_sublink_to_join`（subselect.cpp:2212，JOIN_SEMI/JOIN_ANTI 分派 :2348）；OR 子句内 IN/NOT IN 展开路径为 `convert_ORANY_to_join`（subselect.cpp:6173）。

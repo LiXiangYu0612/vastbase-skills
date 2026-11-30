@@ -36,133 +36,86 @@
 ```sql
 -- 1. 并行度 (DOP: Degree of Parallelism)
 -- 指同时执行查询的工作线程数
--- 影响因素:
--- - max_parallel_workers_per_gather: 最大并行工作线程数 (默认: 2)
--- - max_parallel_workers: 全局最大并行工作线程数 (默认: 8)
--- - max_worker_processes: 最大工作进程数 (默认: 8)
--- - 表大小: 小表不会并行扫描
+-- 影响因素 (6.0.0树对账更正):
+-- - query_dop: 用户定义并行度, 默认1(串行), 注册于guc_sql.cpp:2268
+--   (原档案写的 max_parallel_workers_per_gather / max_parallel_workers /
+--    max_worker_processes / min_parallel_table_scan_size 是PG的参数,
+--    6.0.0 树中均不存在, openGauss/VastBase 的并行旋钮是 query_dop)
+-- - smp_thread_cost: 每增加一个线程的代价计费 (cost.h:53 默认1000)
+-- - 流水线计划(IS_STREAM_PLAN)与复制表/采样扫描不做并行
 
--- 2. 并行查询架构
--- Leader进程:
---   - 负责协调
---   - 生成执行计划
---   - 分配任务给Worker进程
---   - 收集Worker结果
+-- 2. 并行查询架构 (6.0.0树对账更正)
+-- openGauss/VastBase 的 SMP 是同进程多线程模型, 不是PG的Leader/Worker多进程:
+-- 原档案的"Leader进程/Worker进程"表述按PG照搬, 与本树实现不符。
 --
--- Worker进程:
---   - 执行并行任务
---   - 返回结果给Leader
---
--- 3. 并行执行节点
--- - Parallel Seq Scan: 并行顺序扫描
--- - Parallel Index Scan: 并行索引扫描
-// - Parallel Bitmap Scan: 并行位图扫描
-// - Parallel Hash Join: 并行哈希连接
-// - Parallel Aggregate: 并行聚合
-// - Gather: 收集Worker结果 (并行 → 串行)
-// - Gather Merge: 收集并合并Worker结果 (保持排序)
+-- 3. 并行执行形态
+-- 计划体现为路径/计划上的 dop 标记与 Stream 节点, 而非PG式
+-- "Parallel Seq Scan"/"Gather"/"Gather Merge"节点名。
 ```
 
 **源码分析**:
 
 ```cpp
-// src/gausskernel/optimizer/path/costsize.cpp
-// cost_parallel_seqscan函数
+// 6.0.0树更正: costsize.cpp / allpaths.cpp 中不存在 cost_parallel_seqscan
+// 与 create_parallel_paths 函数 (原档案凭PG印象虚构的函数名);
+// SMP计费与并行路径生成都在既有函数内完成。
 
-void cost_parallel_seqscan(
-    Path* path,
-    PlannerInfo* root,
-    RelOptInfo* baserel,
-    int dop)  // Degree of Parallelism
+// 1) 并行计费: 并在 cost_seqscan 内部按 dop 折算
+//    (src/gausskernel/optimizer/path/costsize.cpp:641, dop取值:648)
+void cost_seqscan(Path* path, PlannerInfo* root,
+                 RelOptInfo* baserel, ParamPathInfo* param_info)
 {
-    Cost startup_cost = 0;
-    Cost run_cost = 0;
-    Cost cpu_per_tuple = 0;
-    
-    // 获取并行度
-    int parallel_workers = dop;
-    
-    // 计算每个Worker扫描的页数
-    double pages_per_worker = baserel->pages / parallel_workers;
-    
-    // 计算磁盘I/O成本 (并行)
-    run_cost += seq_page_cost * pages_per_worker;
-    
-    // 计算CPU成本 (并行)
-    cpu_per_tuple = cpu_tuple_cost + qpqual_cost.per_tuple;
-    run_cost += cpu_per_tuple * baserel->tuples / parallel_workers;
-    
-    // 计算Gather成本 (收集Worker结果)
-    Cost gather_cost = u_sess->opt_cxt.smp_thread_cost * (parallel_workers - 1);
-    startup_cost += gather_cost;
-    
-    path->startup_cost = startup_cost;
-    path->total_cost = startup_cost + run_cost;
-    path->rows = baserel->rows;
-    path->parallel_degree = parallel_workers;
+    int dop = SET_DOP(path->dop);
+
+    // 线程启动代价计费 (costsize.cpp:671)
+    // 原档案写"加进startup_cost", 6.0.0树实为加进run_cost:
+    run_cost += u_sess->opt_cxt.smp_thread_cost * (dop - 1);
+
+    // 磁盘I/O按dop均摊 (enable_seqscan_dopcost门控, costsize.cpp:672-675)
+    if (u_sess->attr.attr_sql.enable_seqscan_dopcost)
+        run_cost += spc_seq_page_cost * baserel->pages / dop;
+    else
+        run_cost += spc_seq_page_cost * baserel->pages;
+
+    // CPU成本按dop均摊 (costsize.cpp:676-677)
+    cpu_per_tuple = u_sess->attr.attr_sql.cpu_tuple_cost + qpqual_cost.per_tuple;
+    run_cost += cpu_per_tuple * baserel->tuples / dop;
 }
 
-// src/gausskernel/optimizer/path/allpaths.cpp
-// create_parallel_paths函数
+// 2) 并行路径生成: 并在 set_plain_rel_pathlist 内完成
+//    (src/gausskernel/optimizer/path/allpaths.cpp:1113;
+//     并行条件判定 allpaths.cpp:1137-1140, 行存扫描 allpaths.cpp:1193-1196)
+bool can_parallel = IS_STREAM_PLAN && (u_sess->opt_cxt.query_dop > 1) &&
+                    (rel->locator_type != LOCATOR_TYPE_REPLICATED) &&
+                    (rte->tablesample == NULL);
 
-void create_parallel_paths(PlannerInfo* root, RelOptInfo* rel)
-{
-    // 检查是否可以并行扫描
-    if (!enable_parallel_query) {
-        return;
-    }
-    
-    // 检查表大小 (太小不值得并行)
-    if (rel->pages < min_parallel_table_scan_size) {
-        return;
-    }
-    
-    // 计算最大并行度
-    int max_parallel_workers = max_parallel_workers_per_gather;
-    
-    // 根据表大小估算合适的并行度
-    // 假设每个Worker至少扫描1MB数据
-    int table_size_mb = rel->pages * 8 / 1024;  // 假设页大小8KB
-    int estimated_workers = Min(table_size_mb, max_parallel_workers);
-    
-    // 生成并行路径
-    for (int dop = 2; dop <= estimated_workers; dop++) {
-        // 创建并行顺序扫描路径
-        ParallelPath* ppath = create_parallel_seqscan_path(root, rel, dop);
-        
-        // 添加到路径列表
-        add_path(rel, (Path*) ppath);
-    }
-}
+add_path(root, rel, create_seqscan_path(root, rel, required_outer));
+if (can_parallel)
+    add_path(root, rel, create_seqscan_path(root, rel, required_outer,
+                                            u_sess->opt_cxt.query_dop));
+// 列存/时序侧对应 create_cstorescan_path / create_tsstorescan_path
+// (allpaths.cpp:1183-1195); 没有按表大小自动推并行度的逻辑,
+// 并行度完全由 query_dop 决定
 ```
 
 ### 32.2 并行查询配置与调优
 
-**基础配置**:
+**基础配置** (6.0.0树对账更正: 本节原档案按PG参数书写, openGauss/VastBase 中
+max_parallel_workers_per_gather / max_parallel_workers /
+min_parallel_table_scan_size / min_parallel_index_scan_size 四个GUC均不存在,
+并行度唯一入口是 query_dop; 后文实战测试与调优策略示例中的
+`SET max_parallel_workers_per_gather = N` 均应读作 `SET query_dop = N`,
+示例中的 min_parallel_table_scan_size / max_parallel_workers 设置在本库无效,
+小表不并行由 allpaths.cpp:1137 的 can_parallel 条件决定):
 
 ```sql
--- 1. 启用并行查询
-SET max_parallel_workers_per_gather = 4;  -- 会话级别
+-- 1. 设置并行度 (会话级别, 默认1=串行)
+SET query_dop = 4;
 -- 或
-ALTER DATABASE dbname SET max_parallel_workers_per_gather = 4;
+ALTER DATABASE dbname SET query_dop = 4;
 
--- 2. 设置全局并行工作线程数
-SET max_parallel_workers = 16;
--- 或修改 postgresql.conf:
--- max_parallel_workers = 16
-
--- 3. 设置最小并行表大小
-SET min_parallel_table_scan_size = '8MB';
--- 表小于8MB时,不使用并行扫描
-
--- 4. 设置最小并行索引扫描大小
-SET min_parallel_index_scan_size = '512kB';
--- 索引小于512kB时,不使用并行索引扫描
-
--- 5. 查看并行度
-SHOW max_parallel_workers_per_gather;
-SHOW max_parallel_workers;
-SHOW max_worker_processes;
+-- 2. 查看并行度
+SHOW query_dop;
 ```
 
 **实战测试**:
@@ -501,13 +454,13 @@ void prune_partitions(PlannerInfo* root, RelOptInfo* rel)
 }
 ```
 
-**说明**: 上面 `prune_partitions` 是简化教学模型(函数名与字段按 PostgreSQL 风格示意)。openGauss/VastBase 真实实现中没有 `rel->live_partitions` 字段: 裁剪结果挂在 `RelOptInfo->pruning_result`(`PruningResult*`),裁剪后剩余分区数记录在 `rel->partItrs`。
+**说明**: 上面 `prune_partitions` 是简化教学模型(函数名与字段按 PostgreSQL 风格示意)。openGauss/VastBase 真实实现中没有 `prune_partitions` 函数、`PartitionPruneContext` 类型与 `rel->live_partitions` 字段(6.0.0 树全树 grep 确认): 裁剪结果挂在 `RelOptInfo->pruning_result`(`PruningResult*`),裁剪后剩余分区数记录在 `rel->partItrs`。
 
 **真实源码实现**:
 
 ```cpp
-// src/gausskernel/optimizer/path/allpaths.cpp
-// set_plain_rel_size函数 (真实源码节选)
+// 6.0.0树实锚: src/gausskernel/optimizer/path/allpaths.cpp:944
+// set_plain_rel_size函数 (真实源码节选, 与树逐行核对一致)
 
 static void set_plain_rel_size(PlannerInfo* root, RelOptInfo* rel, RangeTblEntry* rte)
 {
@@ -517,24 +470,35 @@ static void set_plain_rel_size(PlannerInfo* root, RelOptInfo* rel, RangeTblEntry
 
         /* get pruning result */
         if (rte->partitionOidList == NIL) {
-            // 有WHERE约束: 用基表约束做静态裁剪
+            // 有WHERE约束: 用基表约束做静态裁剪 (allpaths.cpp:950-952)
             rel->pruning_result = partitionPruningForRestrictInfo(
                 root, rte, relation, rel->baserestrictinfo);
         } else {
-            // 查询显式点名分区: 按分区列表直取
+            // 查询显式点名分区: 按分区列表直取 (allpaths.cpp:954-956)
             rel->pruning_result = PartitionPruningForPartitionList(rte, relation);
         }
 
-        // 剩余分区数 = 范围分区位图成员数 + interval分区位图成员数
-        rel->partItrs = bms_num_members(rel->pruning_result->bm_rangeSelectedPartitions) +
-                        bms_num_members(rel->pruning_result->intervalSelectedPartitions);
+        // PBE单分区特判 (IsPbeSinglePartition, allpaths.cpp:915)
+        if (IsPbeSinglePartition(relation, rel)) {
+            rel->partItrs = 1;
+        } else {
+            // 剩余分区数 = 范围分区位图成员数 + interval分区位图成员数
+            // (allpaths.cpp:962-966)
+            rel->partItrs = bms_num_members(rel->pruning_result->bm_rangeSelectedPartitions) +
+                            bms_num_members(rel->pruning_result->intervalSelectedPartitions);
+        }
+
+        // partition_page_estimation 开启时按 partItrs/nparts 比例折算页数
+        // (allpaths.cpp:977-1000), 最终经 SetPlainReSizeWithPruningRatio
+        // (allpaths.cpp:878) 刷新 pages/tuples
         // ...
     }
     // ...
 }
 
-// src/include/utils/partitionmap_gs.h
-// PruningResult结构 (真实源码节选)
+// src/include/utils/partitionmap_gs.h:421
+// PruningResult结构 (真实源码节选; 树中另有 ls_selectedSubPartitions 字段
+// 记录子分区裁剪结果, 原节选未列出)
 
 typedef struct PruningResult {
     NodeTag type;
@@ -556,16 +520,16 @@ typedef struct PruningResult {
 
 | 函数 | 源码文件 | 作用 |
 |------|----------|------|
-| partitionPruningForRestrictInfo | gausskernel/optimizer/util/pruning.cpp | 优化器入口,把基表约束交给裁剪器 |
-| partitionPruningForExpr | 同上 | 单条表达式的裁剪入口 |
-| partitionPruningWalker | 同上 | 递归下推AND/OR,收敛PruningBoundary |
-| partitionEqualPruningWalker | 同上 | LIST/HASH分区的等值语义裁剪 |
-| GetPartitionInfo | 同上 | 执行器侧入口,代入PBE参数重算裁剪 |
-| GetPartitionPruningResultInInitScanRelation | gausskernel/runtime/executor/nodeSeqscan.cpp | 扫描初始化时决定用静态结果还是重算 |
+| partitionPruningForRestrictInfo | gausskernel/optimizer/util/pruning.cpp:236 | 优化器入口,把基表约束交给裁剪器 |
+| partitionPruningForExpr | 同上:526 | 单条表达式的裁剪入口 |
+| partitionPruningWalker | 同上:598 | 递归下推AND/OR,收敛PruningBoundary |
+| partitionEqualPruningWalker | 同上:644 | LIST/HASH分区的等值语义裁剪 |
+| GetPartitionInfo | 同上:123 | 执行器侧入口,代入PBE参数重算裁剪 |
+| GetPartitionPruningResultInInitScanRelation | gausskernel/runtime/executor/nodeSeqscan.cpp:539 | 扫描初始化时决定用静态结果还是重算 |
 
 ```cpp
-// src/gausskernel/optimizer/util/pruning.cpp
-// GetPartitionInfo函数 (真实源码节选)
+// 6.0.0树实锚: src/gausskernel/optimizer/util/pruning.cpp:123
+// GetPartitionInfo函数 (真实源码节选, 与树逐行核对一致)
 
 PruningResult* GetPartitionInfo(PruningResult* result, EState* estate, Relation current_relation)
 {
@@ -625,8 +589,8 @@ EXPLAIN EXECUTE p1('2024-01-15');
 ```
 
 ```cpp
-// src/gausskernel/runtime/executor/nodeSeqscan.cpp
-// GetPartitionPruningResultInInitScanRelation函数 (真实源码节选)
+// 6.0.0树实锚: src/gausskernel/runtime/executor/nodeSeqscan.cpp:539
+// GetPartitionPruningResultInInitScanRelation函数 (真实源码节选, 与树一致)
 
 static PruningResult* GetPartitionPruningResultInInitScanRelation(
     SeqScan* plan, EState* estate, Relation current_relation)
@@ -674,12 +638,13 @@ WHERE order_date = '2024-01-15' OR order_date = '2024-06-15';
 -- 观察: 保留1月/6月两个分区,其余裁剪
 ```
 
-**参数开关**:
+**参数开关** (6.0.0树对账更正: partition_page_estimation 的机制是按
+"剩余分区数/总分区数"比例折算 pages/tuples, 不是按选中分区的实际页数统计):
 
 | 参数 | 默认 | 作用 | 源码锚点 |
 |------|------|------|----------|
-| partition_page_estimation | off | 裁剪后按选中分区实际页数估计表大小,不再沿用父表整表页数 | guc_sql.cpp(GUC注册); allpaths.cpp set_plain_rel_size; costsize.cpp |
-| partition_iterator_elimination | off | 裁剪到单分区时消除分区迭代器,扫描直连唯一分区 | guc_sql.cpp(GUC注册); createplan.cpp isPartiteratorElimination |
+| partition_page_estimation | off | 裁剪后按"剩余分区数/总分区数"比例折算表页数与行数,不再沿用父表整表页数 | guc_sql.cpp:1741(GUC注册,默认false); allpaths.cpp:944 set_plain_rel_size(allpaths.cpp:977开启时取partItrs/nparts比例), SetPlainReSizeWithPruningRatio(allpaths.cpp:878)刷新pages/tuples |
+| partition_iterator_elimination | off | 裁剪到单分区时消除分区迭代器,扫描直连唯一分区 | guc_sql.cpp:1763(GUC注册,默认false); createplan.cpp:9491 isPartiteratorElimination |
 
 ```sql
 -- 单分区直通: 打开迭代器消除
@@ -693,8 +658,8 @@ WHERE order_date = '2024-01-15';
 ```
 
 ```cpp
-// src/gausskernel/optimizer/plan/createplan.cpp
-// isPartiteratorElimination函数 (真实源码节选)
+// 6.0.0树实锚: src/gausskernel/optimizer/plan/createplan.cpp:9491
+// isPartiteratorElimination函数 (真实源码节选, 与树逐行核对一致)
 
 static bool isPartiteratorElimination(PlannerInfo* root, RelOptInfo* relopt, Plan* plan)
 {
@@ -710,6 +675,7 @@ static bool isPartiteratorElimination(PlannerInfo* root, RelOptInfo* relopt, Pla
     }
     // ...
 }
+// 调用点: createplan.cpp:6113
 ```
 
 **调优要点**:
@@ -722,7 +688,7 @@ static bool isPartiteratorElimination(PlannerInfo* root, RelOptInfo* relopt, Pla
 
 ## 总结
 
-- 并行查询的核心旋钮是并行度: `max_parallel_workers_per_gather` 控制单个Gather的Worker上限,小于 `min_parallel_table_scan_size` 的表不触发并行;调优路径是"串行基线 → 逐步加并行度 → 取拐点"。
+- 并行查询(SMP)的核心旋钮是 `query_dop`(默认1=串行, guc_sql.cpp:2268): 只有流式计划下非复制表、非采样的扫描才会按 query_dop 生成并行路径(allpaths.cpp:1137);线程启动代价经 smp_thread_cost 计入运行代价(costsize.cpp:671);调优路径是"串行基线 → 逐步加并行度 → 取拐点"。
 - 分区表选型: 时间序列用RANGE,枚举离散值用LIST,均匀打散用HASH;分区键必须与高频谓词对齐,否则裁剪无从谈起。
 - openGauss/VastBase分区裁剪的真实入口是 `allpaths.cpp` 的 `set_plain_rel_size`: 裁剪结果挂 `rel->pruning_result`,剩余分区数 `rel->partItrs` 由范围分区位图与interval分区位图成员数相加得出。
 - 裁剪分两级: 计划期静态裁剪(常量条件)与执行期运行时裁剪(PBE参数走 `GetPartitionInfo`);LIST/HASH走等值语义的 `partitionEqualPruningWalker`,RANGE走边界收敛的 `partitionPruningWalker`。
@@ -732,11 +698,13 @@ static bool isPartiteratorElimination(PlannerInfo* root, RelOptInfo* relopt, Pla
 
 ## 版本注记
 
+- 已逐项源码对账（2026-11-30）：核 21 条，修正 5 处（32.1 节 cost_parallel_seqscan/create_parallel_paths 系PG印象虚构函数名，已改为本树真实的 cost_seqscan dop 计费与 set_plain_rel_pathlist 并行路径生成；32.1/32.2 节 max_parallel_workers_per_gather 等 4 个PG并行GUC在本树不存在，唯一入口为 query_dop；"Leader/Worker进程"改为本树同进程多线程模型；smp_thread_cost 计入 run_cost 而非 startup_cost；partition_page_estimation 为比例折算而非实际页数）。分区裁剪全部断言（set_plain_rel_size/pruning.cpp 调用链/PruningResult/isPartiteratorElimination）逐行核对一致并补行级锚。未决 1 项：分区数上限与计划生成耗时的量化关系（正文保持⚓待锚，源码中无量化定义）。
+
 - 2026-11-05 断尾补齐,原文 500 行截断。原文截断于"33.2 分区裁剪"的源码分析代码块中(`rel->live_partitions = live_partitions;` 处);本次补完该代码块,并顺势补写分区裁剪收尾(两级裁剪机制、失效场景、参数开关)。
 - 原文目录中的34~42节(物化视图、hint与计划绑定、实战调优案例、统计信息/内存/代价模型内部机制)未出现在截断前的正文中,不在本次补写范围内。
 - 源码引用一律为 文件名+函数名,基于 openGauss-server-v6.0.0 源码树逐项核对;未核实处标注⚓待锚。
 
 ## 来源
 
-- 源码基线: openGauss-server-v6.0.0 — src/gausskernel/optimizer/path/allpaths.cpp(set_plain_rel_size)、src/gausskernel/optimizer/util/pruning.cpp(partitionPruningForRestrictInfo/partitionPruningWalker/partitionEqualPruningWalker/GetPartitionInfo)、src/include/utils/partitionmap_gs.h(PruningResult)、src/gausskernel/optimizer/plan/createplan.cpp(isPartiteratorElimination)、src/gausskernel/runtime/executor/nodeSeqscan.cpp(GetPartitionPruningResultInInitScanRelation)、src/common/backend/utils/misc/guc/guc_sql.cpp(partition_page_estimation/partition_iterator_elimination注册)
+- 源码基线: openGauss-server-v6.0.0 — src/gausskernel/optimizer/path/allpaths.cpp(set_plain_rel_size:944 / IsPbeSinglePartition:915 / SetPlainReSizeWithPruningRatio:878 / set_plain_rel_pathlist:1113 / can_parallel:1137)、src/gausskernel/optimizer/util/pruning.cpp(partitionPruningForRestrictInfo:236/partitionPruningForExpr:526/partitionPruningWalker:598/partitionEqualPruningWalker:644/GetPartitionInfo:123)、src/include/utils/partitionmap_gs.h(PruningResult:421)、src/gausskernel/optimizer/plan/createplan.cpp(isPartiteratorElimination:9491,调用点6113)、src/gausskernel/runtime/executor/nodeSeqscan.cpp(GetPartitionPruningResultInInitScanRelation:539)、src/common/backend/utils/misc/guc/guc_sql.cpp(partition_page_estimation:1741/partition_iterator_elimination:1763/query_dop:2268)、src/gausskernel/optimizer/path/costsize.cpp(cost_seqscan:641 dop计费:648-680)、src/include/optimizer/cost.h(DEFAULT_SMP_THREAD_COST=1000:53)
 - 原文 2026-04 学习档案(优化器系列第七~九部分,500行截断版)

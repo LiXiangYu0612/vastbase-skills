@@ -50,7 +50,7 @@ curl 'https://docs.vastdata.com.cn/api-docCenter/homePage/getDocContent/zh_CN/Va
 `"/mnt/c/Users/<user>/AppData/Local/Google/Chrome/Application/chrome.exe"
 --headless=new --user-data-dir='C:\Temp\hl' --dump-dom <url>`。
 
-## 已知问题清单：公开源不存在（负向实锤）
+## 已知问题清单：公开源不存在（负向定论）
 
 - 文档知识中心**没有"版本说明/已知问题"页面**（全树检索无命中；首页数据
   仅"版本"选择器与"安全公告"）——已知问题随**发布包/支持渠道**走，无公开
@@ -64,7 +64,7 @@ curl 'https://docs.vastdata.com.cn/api-docCenter/homePage/getDocContent/zh_CN/Va
 
 | 错误 | 纠正 |
 |---|---|
-| 去 docs 站找已知问题 | 不存在该栏目（本文件负向实锤） |
+| 去 docs 站找已知问题 | 不存在该栏目（本文件负向定论） |
 | curl 文档站拿正文 | SPA 壳，用上面的 API 三件套 |
 | DMR 当 LTS 判读 | 标准表只锚 LTS 档 |
 | 全信站端 versionType | 2.2.15 被站标 DMR、实为 LTS（差异记录） |

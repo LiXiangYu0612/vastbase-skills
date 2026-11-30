@@ -73,7 +73,7 @@
 ## 版本注记
 
 extent 文件为主（2.6.23+）；老盘 indirect 文件分派处理；源码基线 linux fs/ext4 +
-fs/jbd2（本机 /home/xiang/linux-master 镜像与 xfsprogs 同期分析）。
+fs/jbd2（内核侧按文件镜像至 /home/xiang/kernel-src/，jbd2 recovery.c/tag 解析行号经 plain 拉取核对；与 xfsprogs 同期分析）。
 
 ## 来源
 
