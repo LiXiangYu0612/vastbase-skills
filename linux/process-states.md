@@ -130,6 +130,12 @@ cat /proc/<pid>/wchan                            # 睡点函数名（base.c:421�
                                                  #  R 态恒空，只对睡着的准）
 cat /proc/<pid>/stack                            # 完整内核栈，root 限定——D 定死点的终极手段
 cat /proc/<pid>/syscall                          # 正卡在哪个系统调用
+cat /proc/<tid>/delay                            # ★delay accounting: cpu/blkio/swapin
+                                                 #  各行(次数 累计纳秒)——blkio=io_schedule
+                                                 #  里逐笔实际计时, 真值非估计; 可用性三档:
+                                                 #  5.13+ 默认开; 3.10 文件在但计数默认不记
+                                                 #  (需 delayacct 启动参数); 部分内核(WSL)
+                                                 #  没编 CONFIG_TASK_DELAY_ACCT 文件不存在
 echo t > /proc/sysrq-trigger; dmesg | tail       # 现场无 perf 时的全任务栈快照
 cat /proc/pressure/io /proc/pressure/memory      # PSI some/full，I 态/D 态不分的
                                                  # 群体卡滞率（4.20+，3.10 无）
