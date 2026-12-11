@@ -683,6 +683,27 @@ STP 收敛换路（seq 对得上即续命）、对端 ACK 丢失。判据一条�
 | 不知道该查哪块网卡 | `ss -tlnp`+`ip addr`（IP→接口）→ `/proc/net/bonding/`（bond 展开 slave） | 网卡层·bond 节：业务口定位三步 + active-backup 备口零流量属正常 |
 | firewall-cmd --reload 后"连接断了" | `firewall-cmd --list-all` vs `--permanent --list-all` 对账 + `--version`/FirewallBackend | firewalld 节：established 不死（conntrack 不清+兜底规则）；真凶多为 runtime-only 放行被丢 → 新连接被拒 |
 
+### nstat 的历史文件机制（为什么连跑两次数字变小）
+
+默认 `nstat` 读 `/proc/net/snmp|netstat` 采集值，但**显示的是与上次运行的差值**——
+历史基线存在 `/tmp/.nstat.u<uid>`（首次运行无历史=显示累计值；第二次=只显示增量，
+零增量条目整行隐藏）。这不是 bug，是"测两个时间点之间发生了多少"的特性
+（与 netdiag nstat 的双拍差分同构）。
+
+iproute2 语义（`nstat -h` 实测，2026-12-01）：
+
+| 跑法 | 显示 | 副作用 |
+|---|---|---|
+| 默认 | 与上次的**增量** | 更新历史文件 |
+| `-az` | **原始累计值**（ignore history） | 无（历史文件保留） |
+| `-rz` | 清基线后的全量（=累计值） | **清空历史基线**——之后默认 nstat 的增量从零重计 |
+| `-asz` | 原始累计值且不更新历史 | 纯只读探针 |
+
+选型：**查"现在累计多少"用 `-az`**（本文判读速查全部用此口径）；
+要"两个时间点之间的增量"反而用默认 nstat（先跑一次立基线，隔窗再跑）；
+`-r` 仅在想把增量观察起点重置到当前时使用。误把 `-r` 当"取累计值"会
+顺手抹掉正在进行的增量监控基线。
+
 ## 常见错误
 
 | 错误 | 为什么错 | 纠正 |

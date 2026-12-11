@@ -6,7 +6,7 @@
 
 ## 节点清单
 
-- **机制层（internals/，31）**：operator-memory、buffer-manager、core-events、
+- **机制层（internals/，32）**：operator-memory、buffer-manager、core-events、
   commit-sync、error-fatal、kernel-data-path（枢纽）、locks、query-rewrite、
   query-plan-cache、flush-checkpoint、stats-to-cost、mvcc-visibility、autovacuum、
   opfusion（点查融合：参数族/EXPLAIN [Bypass] 观测/GPC 签名耦合）、
@@ -28,12 +28,15 @@
   AWR Callstack 段边界）、partition-table（分区目录/裁剪/路由/GPI/EXCHANGE：
   分区统计在 pg_partition、默认索引 GLOBAL、interval 自动扩=插入路径造 DDL）、
   smp-stream-parallel（Stream 线程模型：子计划禁并行/STATE_STREAM 四态/
-  配额×dop 内存账/Streaming 计划判读）
+  配额×dop 内存账/Streaming 计划判读）、
+  **alter-table-add-column（ADD COLUMN 锁面+秒加三态：AEL 8 级锁/排队头阻塞/
+  alter-table-instantly 常量默认值只改 attinitdefval/volatile·冷门类型·≥128B
+  触发持锁全表重写——DDL 安全操作的机制底座）**
 - **操作层（performance/，10）**：awr-report-analysis、awr-report-reference、awr-principles、
   metrics、wait-events、bottleneck-patterns、parameters、log-analysis、diagnostic-map、
   check-inventory（检查项总账：两报告能力边界+44 项机械闸镜像，阈值同步
   overview_table.py RULES）
-- **OS 层（linux/，16）**：**os-triage（四域诊断树：五列基线→A~G 支分诊，
+- **OS 层（linux/，17）**：**os-triage（四域诊断树：五列基线→A~G 支分诊，
   CPU↔Network 五通路/组合拳指纹——"症状层≠根因层"的路由枢纽）**、cpu、memory、
   **process-states（任务状态位全枚举 R/S/D/T/t/Z/X/P/I：状态机睡醒主线[set_current_state+schedule/try_to_wake_up 唯一入口]/
   D 深睡三型与 hung task 判据三版分叉[3.10 等值/4.19 注释点名 KILLABLE/7.1 位测跳 NOLOAD]/信号杀不死纯 D/
@@ -52,7 +55,10 @@
   **xfs（XFS 机制与删除恢复：AG/SB/AGF/AGFL/双空闲 btree/大端；删除三阶段
   BMX 残留=恢复窗口；五级恢复路径）**、**ext4（组结构/删除即清 extent
   [与 XFS 相反]→恢复正道=free 块内容扫描；JBD2 双层字节序）**、
-  file-descriptors、tracing-tools
+  file-descriptors、tracing-tools、
+  du（du/ls 监控对账四盲区：隐藏文件 du 计 ls 不显/硬链接去重/
+  open-unlinked 幽灵[df满du未满指纹]/apparent vs blocks 口径——
+  tmpfs 监控脚本互盲矩阵）
   （内核源码基线 7.1-rc4，生产 3.10 差异见各文件版本注记）
 - **救火操作层（troubleshooting/，10）**：startup-failure、connection-refused、
   crash-panic、blocking-live、resource-exhaustion、stack-reading、
@@ -86,7 +92,9 @@
   version-map（版本谱系 LTS/DMR + 官方文档站 API 抓取配方 + 已知问题无公开
   源的负向定论）、log-message-levels（日志级别两线排序：log_min_messages
   LOG 乱序排在 ERROR 之上[elog.c 特判]/client 线数值序排最底；HINT 列表
-  非排序；降噪=关来源开关非调 min_messages）
+  非排序；降噪=关来源开关非调 min_messages）、
+  howto-add-column-safely（**how-to 系列首件**：生产在线表加字段操作配方
+  ——锁检查/默认值三查/lock_timeout/回退，机制引 alter-table-add-column）
 - **元层**：SKILL（路由）、ROADMAP（覆盖账本）、本图（关系）
 
 ## 核心边（按语义分组，箭头=推理方向）
@@ -164,6 +172,9 @@ page-lsn-mismatch ↔ double-write / wal-replay（pd_lsn 判据同源）。
 - heap-tuple-attr ↔ mvcc-visibility·executor-operators：读同一 HeapTuple 的
   两个正交轴（可见性判过才轮到取值分支链）；slot deform 缓存是执行器
   逐列消费的底座
+- alter-table-add-column → heap-tuple-attr·locks：秒加后"老行新列=默认值"
+  的读取侧本体（短元组分支 5 读 attinitdefval）；AEL 8 级锁+排队头阻塞
+  是 howto-add-column-safely 必配 lock_timeout 的机制根源
 - partition-table ↔ fd-vfd-budget·metrics·diagnostic-map 症状9B：超多分区
   的 fd 预算出口（local 索引翻倍）；statio 分区归属（父表行=叶子和）的
   目录侧根源；分区统计陈旧→该分区计划劣化同链

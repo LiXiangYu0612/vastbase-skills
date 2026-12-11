@@ -153,10 +153,12 @@ vastbase/
 | MergeJoin 估价风险 | `internals/mergejoin-cost-estimation-risk.md` | 估价阶段 NOW 快照扫索引抢 ProcArrayLock；Plant Time 独大/整体卡死两形态；关 mergejoin 止损与版本演进 |
 | 查询处理管线骨架 | `internals/query-pipeline.md` | parse→rewrite→plan→exec 总览与各段锚点；词法/语法深读（scan.l/gram.y/移进规约冲突排查） |
 | G100 标准化参数基线 | `admin/g100-standard-params.md` | 交付核对与诊断对照：3.0.8/3.0.9 标准值、54 项高危、参数地雷清单 |
+| ★how-to：生产环境安全加字段 | `admin/howto-add-column-safely.md` | 生产在线表 ADD COLUMN 的操作配方：两道闸（pg_locks 预检+lockwait_timeout 兜竞态）→默认值三查→验证/回退；**how-to 系列首件** |
+| ADD COLUMN 锁面与秒加条件 | `internals/alter-table-add-column.md` | DDL 为何取 8 级锁、排队头阻塞根源；★Build 9 真机矩阵：lock_timeout 三路径哑参数、lockwait_timeout 实效（报文带堵主 PID）、now() 默认值也秒加（老行同读 DDL 时刻）、300B 默认值=全表重写 59s/3M 行；alter-table-instantly 三态源码逻辑 |
 | 版本谱系与官方文档站地图 | `admin/version-map.md` | LTS/DMR 版本对表、docs 站 API 抓取配方、已知问题无公开源的负向结论 |
 | ★OS 四域诊断树（跨层联判入口） | `linux/os-triage.md` | 任何"慢/卡/超时"的第一站：30 秒基线五列（us/sy/id/wa/st）→ A~G 支分诊；CPU↔Network 五通路；组合拳指纹表；util 禁令/await 分档/累计口径铁律都在这入口 |
 | Linux CPU 层（负载/软中断/切换/iowait 口径） | `linux/cpu.md` | 判读 OS 段 CPU 列：load 含 D 状态、iowait 双刃、ksoftirqd、nvcswch |
-| Linux 内存层（水位/kswapd/swappiness/OOM 全链路） | `linux/memory.md` | pswpout、MemAvailable、OOM kill 现场；与 53200 两层闸门分层；构成逐项哪里异常（meminfo 逐键+LRU 四链+构成×水位联动） |
+| Linux 内存层（水位/kswapd/swappiness/OOM 全链路） | `linux/memory.md` | pswpout、MemAvailable、OOM kill 现场；与 53200 两层闸门分层；构成逐项哪里异常（meminfo 逐键+LRU 四链+构成×水位联动）；tmpfs 写失败 errno 判定（ENOSPC=配满/ENOMEM=内存尽，pg_stat_tmp 场景）+ OOM killer 杀不到 tmpfs 页；**PSS/smaps_rollup 内核路径与卡点**（页表走查、mmap_lock、页表大/线程模式的触发条件） |
 | Linux IO 存储层（回写四闸门/块层/iostat 口径） | `linux/io-storage.md` | iostat %util 陷阱、vm.dirty_* 与库刷脏互踩、fsync 设备侧对账 |
 | ★fio 压测设计与结果判读 | `linux/fio.md` | IO 路径缓存链（页缓存/RAID 卡读·写缓存/盘内 DRAM/SLC cache/二级 SSD tier）→ size≥10× 最大缓存；precondition+ramp 稳态三件；极限判定（阶梯加压+Little's law 对账）；假高指纹表；aggrios 拓扑反推；写测试隔离红线（2026-11-25 实测 fio-3.7 判例） |
 | ★Linux 页缓存核心机制（address_space→XArray→folio→LRU，源码级） | `linux/page-cache.md` | 页缓存怎么组织/查找/驱逐/回写；a_ops（direct_IO 旁路入口）；XArray 三标记；LRU 五链与 swappiness 作用点；truncate 回写风暴；errseq |
@@ -169,6 +171,7 @@ vastbase/
 | ★中间层网络诊断（二层/三层/中间设备/虚拟化） | `linux/net-midpath.md` | 间歇/规律性断连且主机计数器全绿：bonding 切换断流/LACP 落单/hash 极化、STP/MAC 漂移/堆叠、VRRP/回程不对称/PMTUD 黑洞、防火墙 idle 掐断/NAT 源端口耗尽/LB/DNS 首连延迟、迁移 stun/virtio/云限速——症状指纹速查表 |
 | Linux 文件描述符层（fdtable/rlimit/proc 渲染） | `linux/file-descriptors.md` | fd 分类树判读：pgsql_tmp 活跃落盘、version.cfg 泄漏、fd 逼近 rlimit |
 | Linux 动态追踪工具链（ftrace/perf/eBPF/strace 取舍） | `linux/tracing-tools.md` | 要定位到函数/路径级：on/off-CPU、IO 延迟、syscall，含生产开销取舍 |
+| du 语义与监控陷阱 | `linux/du.md` | du 计隐藏文件（fts 全遍历无点过滤，源码定论）；du/ls 对账四盲区：隐藏文件/硬链接去重/open-unlinked 幽灵[df满du未满指纹]/apparent vs blocks；tmpfs 监控脚本完整对账=du -sxh+ls -la+lsof +L1 |
 | 锁等待/阻塞现场 | `troubleshooting/blocking-live.md` | 业务挂起、会话堆积、疑似死锁、假死持锁：保现场→分诊→止损 |
 | 连接类故障 | `troubleshooting/connection-refused.md` | 连接拒绝/超时/连上就断/too many clients：四道闸从外向里 |
 | 连接生命周期内核侧（postmaster/准入闸/认证/会话初始化） | `internals/connection-lifecycle.md` | 连接慢的库内机制：CAC_TOOMANY/OOM 拒绝、每连接一线程、启动包与认证成本；compat_oracle_txn_control 只读 SELECT 事务（ODBC 默认关=idle in txn 被杀） |

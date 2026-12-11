@@ -171,6 +171,89 @@ fp = (MAX_SWAPPINESS − swappiness) × (total_cost+1) / (file_cost+1)
 - 判读：si/so（vmstat 换出速率）+ pgmajfault（shmem 换回证据）+ meminfo
   `Shmem` 与 `Swap` 对账；swapoff 机直接看 Shmem 占比与 OOM 距离
 
+## tmpfs 写失败 errno 判定：报文区分 ENOSPC/ENOMEM + OOM 杀不到 tmpfs（2026-12-02 立）
+
+**场景**：VB 的 pg_stat_tmp（或 /dev/shm 类目录）放 tmpfs 上，
+"系统内存不足但 tmpfs 没满（df 未满）"时写统计文件，内核给什么 errno？
+
+- **两代内核同构（3.10.108 与 7.1-rc4 实取对账）**——errno 三条路
+  （3.10 shmem_getpage_gfp :1191-1206；7.1 shmem_get_folio_gfp 族）：
+  1. **tmpfs size 配额满**（`sbinfo->max_blocks` 对比 ≥，即 df 满了）→ ENOSPC
+  2. **vm 记账失败 → ENOSPC**：★普通 open() 创建的 tmpfs 文件
+     **本来就带 NORESERVE**（3.10 shmem_mknod 传 VM_NORESERVE →
+     info->flags :1451，写路径每页过 shmem_acct_block :1191；
+     7.1 同构传 VMA_NORESERVE_BIT → SHMEM_F_NORESERVE）——
+     每写一页都调 security_vm_enough_memory，**overcommit_memory=2
+     且 Committed_AS≥CommitLimit 时打回 ENOSPC**。注释原话
+     "reports shmem_acct_block failure as -ENOSPC not -ENOMEM"
+     （3.10 :155）。另有 inode 配额耗尽 ENOSPC（shmem_reserve_inode）
+  3. **页分配失败（真内存耗尽，已过记账）恒 -ENOMEM**：
+     `shmem_alloc_page` 返 NULL → -ENOMEM（3.10 :1204-1206）
+- **★判定锚："No space left on device" + df 未满 = vm 记账拒绝
+  （overcommit_memory=2 的 commit 账户不足），不是 tmpfs 满**——
+  系统级 commit 是 tmpfs 的隐藏配额，mount size 只是小配额
+- **pglog 报文随 errno 走**：openGauss/VB 统计写失败报
+  `could not write temporary statistics file "pg_stat_tmp/...": %m`
+  （pgstat.cpp:6037，errcode_for_file_access + %m=strerror），
+  **LOG 级不宕库**——后果是该周期统计文件写失败/统计丢失，
+  autoanalyze/监控口径受损；同理 `could not open temporary statistics
+  file`（:5947）
+- **OOM 分叉判定（两路只各有一半）**：
+  - **记账拒绝路（ENOSPC）不触发 OOM**：security_vm_enough_memory 是
+    纯检查，页分配之前就打回，不进 direct reclaim/OOM killer 链——
+    "会不会 OOM"答案=不会，但写也失败
+  - **页分配失败路（ENOMEM）才带 OOM**：order-0 带 reclaim 分配在
+    回收无效时触发 OOM killer；killer 按 RSS 挑无辜进程杀
+    （write() 路径 shmem 页是纯 page cache 不在 RSS，杀不到 tmpfs），
+    tmpfs 若是内存大户则反复 OOM 循环直至 panic/人工介入
+- **★实判例（2026-11-29 客户 HIS 现场，2026-12-02 多轮修正）**：
+  pg_stat_tmp 放 tmpfs，每周 gs_probackup 全备 01:00:01 启动后
+  **21~47 秒内秒级突发 146 条** `could not write ... No space left on
+  device`（0 条 open 失败=纯 write 阶段），窗口自愈。当日 OSW meminfo：
+  **overcommit_memory=0**（sysctl.conf 实拍）、guess 公式余量 642G、
+  Committed_AS 357G/上限 510G、MemFree 84~103G——**内存记账两路全部
+  排除，初版"mode2 commit 顶穿"结论被现场 sysctl 否决（已改正）**；
+  铁证指向 size 配额：机器级 **Shmem 在报错窗口精确鼓包 +0.92G 后缩回
+  （=1G tmpfs 从 76M 灌到顶的形状）**、du 峰值 151M=stat(75M)+tmp(75M)
+  常态组合、df 口头值 2G 与 1G 冲突（从未落纸）。**待闭合一环：现场
+  `df -h /stat_tmp /stat_tmp/pg_stat_tmp /tmp` + `mount | grep`——
+  真实 size 与是否有嵌套挂载/共池（/tmp 同实例假设）**。机制教训：
+  tmpfs write 阶段 ENOSPC 内核仅 size 配额与 vm 记账两路，前者查
+  挂载真值不查口头值，后者查 sysctl 模式+当日 OSW
+- **判定树**：pglog 报 ENOSPC → 先 `df -h` 该 tmpfs：满=清文件/挪目录；
+  **未满=查 `sysctl vm.overcommit_memory`（预期 2）+ `/proc/meminfo`
+  CommitLimit vs Committed_AS**（记账顶穿，处置见下）；
+  报 Cannot allocate memory → 查 free 的 available + swap 有无——有 swap
+  则 tmpfs 页可换出（变慢不报错），swapoff 机则 tmpfs 页=钉死 RAM
+  （见上节"无 swap 三道闸"）
+- **处置矩阵（记账顶穿型）**：①加 swap / 提高 vm.overcommit_ratio
+  → CommitLimit 上移；②pg_stat_tmp 挪回普通 fs——普通文件脏页是
+  可回收 page cache，**不走 per-page vm 记账，无此 ENOSPC**（代价：
+  stats 写走盘 IO，但频率低）；③压 pgstat.stat 体积（语句级统计瘦身）
+  ④**勿盲改 overcommit_memory=0**——DB 机设 2 通常为防 OOM 的主动
+  选择，改掉换一种风险暴露
+- **★复现实验（2026-12-02 env-A 实测闭环）**：双 tmpfs（一块给
+  stats_temp_directory、一块灌数据吃 commit）+ `overcommit_memory=2`：
+  - **guess 模式（=0）的记账闸是实际空闲页不是 Committed_AS**——实测
+    Committed_AS 顶穿 8G 后 4MB dd 照写成功；想复现记账拒绝必须切 mode 2
+  - mode2 + Committed_AS 贴 CommitLimit：**296 条 pglog 原句
+    `could not write temporary statistics file ".../pgstat.tmp": No
+    space left on device`**（窗口 10:27:27~10:31:37 秒级突发后自愈）、
+    df 显示 tmpfs 仅用 1%、**当天 dmesg OOM=0**——客户现场三特征全部
+    复刻，机制定论闭环
+  - 挤压的副作用比目标现象广：**fork 失败**（`fork: Cannot allocate
+    memory`）、**动态库加载失败**（`cannot map zero-fill pages`）——
+    若客户现场真是 mode2 顶穿，不止 pgstat 在静默失败，任何新进程/
+    新映射都在失败，排查时别只盯 pglog
+  - 实验工程教训：挤压态下 shell 的 fork 不可用 ⇒ 恢复动作必须在
+    挤压**开始前**预置成免 fork 的常驻进程（python 直写
+    /proc/sys/vm/*），靠脚本尾部顺序执行的 release 会被 fork 失败
+    打断（本次真实踩中：挤压卡在共享测试机 2 分钟，SSH 认证都被
+    顶掉）；另外目录 chmod 666 会去掉执行位，进程进不去——别对
+    目录用 666
+
+
+
 ## 透明大页（THP）
 
 - 开关族 `transparent_hugepage_flags`（mm/huge_memory.c:59）：always/madvise/
@@ -234,7 +317,8 @@ fp = (MAX_SWAPPINESS − swappiness) × (total_cost+1) / (file_cost+1)
 - 归位口诀：**fork 税=地图大小（页表），COW 风暴=写行为+私有页数，共享内存两头都免数据拷**
 - **判读"过大"**：VmPTE/PageTables 明显超过"映射量/512"的应有量，或单进程
   VmPTE 达 GB 级且 HugePages 未启用 → 页表肥大。危害不在驻留（几百 MB 无妨），
-  在 **fork 税**：`copy_page_range`（kernel/fork.c）按页表总量整拷——GB 级页表
+  在 **fork 税**：`dup_mmap`（mm/mmap.c:1731）逐 VMA 调 `copy_page_range`
+  （调用点 mm/mmap.c:1840）按页表总量整拷——GB 级页表
   = 秒级单核停摆，且遍历中把父进程 MAP_PRIVATE 页改只读，引发 COW 风暴 +
   全核 TLB 广播（env-E 实测：fork 停摆 3.2s + 4.5s 风暴；VmPTE ≈5GB 已现场实查确认
   2026-11-05，成分拆解仍开⚓——共享区理论份额仅 ~0.6G，见
@@ -246,6 +330,223 @@ fp = (MAX_SWAPPINESS − swappiness) × (total_cost+1) / (file_cost+1)
   THP 不解决此问题（私有匿名页动态合并，另有拆分坑）
 - 采集现状：PageTables 已在 AWR OS Memory Usage 表；VmPTE（进程级）未采集
   ——诊断 fork 税时手工 `grep VmPTE /proc/<主进程pid>/status`
+- 关联：VmPTE 越大，`smaps_rollup` 的页表走查越慢、持 mmap_lock 越久——
+  见下一节 PSS 读取
+
+## PSS 读取（smaps_rollup）：内核路径、卡点与触发条件（2026-12-03 立）
+
+进程 PSS（Proportional Set Size）没有计数器，只能由内核**实时走查目标进程页表**
+算出。`/proc/<pid>/smaps_rollup` 一次输出全进程汇总，`/proc/<pid>/smaps` 按 VMA
+分段输出；两者的 PSS 算法是同一份代码。页表很大（VmPTE 达 GB 级）时，读取代价
+与锁定范围都随页表规模放大，是监控自身拖慢实例、放大 fork 停顿的一条独立路径。
+
+**总表：**
+
+| 维度 | 结论 |
+|---|---|
+| 计算对象 | mm 的页表；PSS 不是 per-thread |
+| 主成本 | (VmPTE/4KB) × 512 个 PTE 槽 + 每张 PTE 页一次锁；槽扫描与 RSS 无关，present 页另加 `smaps_account` |
+| 主卡点 | mmap_lock 读锁（rwsem）；PTE 页锁；swap/shmem 附加锁 |
+| 让路 | 只在 VMA 之间；单个巨大 VMA 内不让路 |
+| 触发条件 | 页表大；未用大页/THP（无 pmd 捷径）；单大 VMA；present 页多；并发缺页/建退线程；多读者 |
+| 线程数 | 单次读取不 ×N；线程栈约 +1 张 PTE 页/线程；并发竞争次线性上升；按 tid 逐个读才 ×N |
+| 线程模式 | 所有 worker 同一 mm；读任一 tid 影响全实例；PID/TGID = leader TID；连接通常不经 `dup_mmap` |
+| 归因 | PSS 不能按线程分摊；共享段进程级计一次；跨进程由 mapcount 摊分 |
+
+### 口径
+
+- PSS = 每个驻留页按 mapcount 摊分：`pss = PAGE_SIZE / mapcount`；内部用 12 位
+  定点（`PSS_SHIFT 12`，fs/proc/task_mmu.c:841-858），输出时右移 12。页被 N 个
+  映射引用则每个映射计 1/N；同一进程内映射两次也各计一半。
+- **PSS 是采样快照，不是精确账本**：mapcount 在不持 folio 锁的情况下读取，源码
+  注释明确"snapshot can be slightly wrong"，migration 项尤其不可靠
+  （task_mmu.c:945-988，尤其 971-975）。小幅抖动正常，判泄漏看多时点趋势。
+- `smaps_rollup` 额外输出 Pss_Anon/Pss_File/Pss_Shmem（task_mmu.c:1336-1347）；
+  `smaps` 没有这三项，需要按 VMA 自行求和。
+- swap PTE 不进入 Pss，单独记 Swap/SwapPss（task_mmu.c:1038-1050）。
+
+### 关键调用链（v7.1-rc4 源码）
+
+| 阶段 | 函数 | 位置 | 关键行为 |
+|---|---|---|---|
+| 打开 | smaps_rollup_open | task_mmu.c:1532-1559 | proc_mem_open(PTRACE_MODE_READ) 取 mm 并持引用；无权限即失败 |
+| 加锁 | show_smaps_rollup → mmap_read_lock_killable | task_mmu.c:1397-1418 | 主体过程持 mmap_lock 读锁（写者等待时在 VMA 间放锁重取）；可被致命信号打断的只是"等锁" |
+| VMA 循环 | vma_next / for_each_vma → smap_gather_stats | task_mmu.c:1421-1498,1289-1324 | 逐 VMA 走查；遇写者等待才放锁重取（见风险 2） |
+| 页表走查 | walk_page_vma → __walk_page_range | pagewalk.c:746-764,407-434 | ops.walk_lock=PGWALK_RDLOCK，断言 mmap_lock 已持有（:437-444） |
+| PMD 层 | walk_pmd_range | pagewalk.c:96-183 | 逐 PMD；smaps 未注册 pte_entry，不触发 split_huge_pmd，直接交给 pmd_entry |
+| PTE 层 | smaps_pte_range → pte_offset_map_lock | task_mmu.c:1108-1133（锁 :1122） | smaps 以 pmd_entry 为入口自行扫 PTE 页：**每张 PTE 页加锁一次**，扫完 512 项再解锁；映射失败置 ACTION_AGAIN |
+| PTE 记账 | smaps_pte_entry | task_mmu.c:1018-1062 | 逐 PTE 取 page：present 走 vm_normal_page，swap 走 swp_swapcount |
+| 摊分 | smaps_account | task_mmu.c:916-989 | refcount==1 快路径直接全计；否则逐子页读 mapcount 后除以 mapcount |
+| THP/hugetlb | pmd_trans_huge_lock / huge_pte_lock | task_mmu.c:1115-1120,1240-1263 | pmd 级处理，避免逐 4K PTE；仍按复合页子页摊分 |
+
+`/proc/<pid>/smaps` 走 seq_file：m_start 对 smaps 强制取 mmap_lock 读锁
+（per-VMA 锁只用于 maps；smaps/numa_maps 因走页表必须持 mmap_lock，
+task_mmu.c:151-170），m_stop 释放后才把缓冲拷回用户（task_mmu.c:275-341）。
+因此它的锁范围是"本次 read 覆盖的 VMA 段"。
+
+### 风险清单（页表大小是主因，不是唯一）
+
+页表大小决定主成本与持锁时长，但风险还有独立来源：锁语义、并发事件、VMA
+数量、语义近似、采集方式。以下 5~11 与页表字节数没有直接关系。
+
+1. **走查量按页表项数计，不按驻留页数计**
+   `smaps_pte_range` 对已分配 PTE 页内的 512 个槽逐项调用 `smaps_pte_entry`，
+   pte_none 也要过一遍（task_mmu.c:1127-1128）。稀疏映射只要 PTE 页已分配就
+   全额付费：1GB 页表 = 26.2 万张 PTE 页 = 1.34 亿个页表项 + 26.2 万次 PTE
+   页加解锁。量级抽样（开发机（kernel 6.6），仅作数量级参照）：16GB 虚拟区间 /
+   VmPTE 32.9MB ≈ 8ms；64GB / VmPTE 131MB ≈ 30ms，约 0.23ms 每 MB 页表。
+   该抽样是稀疏映射（每 2MB 仅 1 页驻留），`smaps_account` 调用少，属于
+   **下限**；全驻留 4K 页时每个 present 页都要摊分，耗时高于此估算，按秒级
+   预留。env-E 的 VmPTE≈5GB 对应单次读取至少 1s 量级。
+2. **mmap_lock 读锁阻塞写者**
+   写者包括 fork 的 dup_mmap（进程模式）、mmap/munmap/mprotect/mremap、
+   `pthread_create` 的栈 mmap/mprotect、exec、exit_mmap。
+   `smaps_rollup` 只在 VMA 之间检查 `mmap_lock_is_contended` 并放锁重取
+   （task_mmu.c:1431-1497）；**单个巨大 VMA（共享内存段是典型）内部不让路**，
+   整个走查期间写者排队。进程模式下与 fork 税叠加时，归档/建连等 fork 路径
+   的停顿被放大
+   （`../cases/case-env-E-sys-spike-archiver-fork-202611.md`、
+   `../troubleshooting/cpu-sys-high.md` fork 税节）。
+3. **PTE 页锁与目标进程缺页竞争**
+   走查对每张 PTE 页持 pte 锁扫 512 项；目标进程在同一 PTE 页上的缺页需要排队。
+   多个读者（vtop/smem/psutil/自建监控）并行时，CPU 成本按读者数叠加。
+4. **信号不能中止走查**
+   走查内只有 `cond_resched`（task_mmu.c:1131），没有 fatal_signal 检查；
+   SIGKILL 要等系统调用返回用户态才处理。外层 `timeout` 只能让读进程的用户态
+   退出，内核里的走查仍会跑完——超时设置不能当作 CPU 保护。
+5. **swap 页面额外取锁**
+   每个 swap PTE 调 `swp_swapcount`（task_mmu.c:1042），7.1 实现中要取 swap
+   cluster 锁（mm/swapfile.c:1929-1949）。大量换出的进程 PSS 读取更慢。
+6. **shmem 映射的两处额外扫描**
+   每次进入 smap_gather_stats 先调 `shmem_swap_usage`（task_mmu.c:1309）：
+   shmem 对象有换出页、且 VMA 只映射对象一部分时，它按 VMA 区间扫一遍
+   xarray（mm/shmem.c:1030-1053）；无换出页或 VMA 映射整个对象时走聚合快路径。
+   私有可写映射还会切到 smaps_shmem_walk_ops（task_mmu.c:1298-1317）：PTE 页
+   已分配时，每个 pte_none 的 4KB 洞调一次 `smaps_pte_hole` →
+   `shmem_partial_swap_usage`，做一次 xarray/RCU 查询（mm/shmem.c:997-1021）；
+   整个 PMD 无 PTE 页时按 2MB 洞聚合调用。共享或只读 shmem 映射不受逐洞影响。
+7. **权限与版本**
+   读取需同 uid 或 CAP_SYS_PTRACE（PTRACE_MODE_READ；目标不可 dump 时同 uid
+   仍需 CAP_SYS_PTRACE）。3.10 内核
+   （env-A CentOS 7）没有 smaps_rollup（v3.10.108 源码核实，见来源），只能读
+   smaps，代价同量级且锁范围按 read 分段。
+8. **VMA 数量本身也是固定开销**
+   rollup 逐 VMA 调 `smap_gather_stats`；每个 shmem VMA 还先做一次
+   `shmem_swap_usage` 判定（task_mmu.c:1427-1498,1309）。线程栈、malloc
+   arena、大量小映射会抬高 VMA 数，页表不大也有逐 VMA 成本。
+9. **THP 拆分 / NUMA 迁移引发重试**
+   上层页表项不稳定（PUD/PMD）时 `walk_pmd_range` 置 `ACTION_AGAIN` 重走
+   （pagewalk.c:121-124,152-153,177-178）；`smaps_pte_range` 的
+   `pte_offset_map_lock` 失败也会重走
+   （task_mmu.c:1122-1126）。khugepaged、THP split、NUMA balancing 活跃时，
+   读取耗时上升与页表字节数无直接关系。
+10. **exec 与退出期间读取会等待**
+   打开时 `mm_access` 取 `exec_update_lock` 读锁（kernel/fork.c:1401），
+   `exec_mmap` 持写锁期间打开 smaps_rollup 会阻塞到 exec 结束
+   （fs/exec.c:848,1284）；读取期间 `show_smaps_rollup` 持 mm_users
+   （task_mmu.c:1411,1511），进程退出要等本次读取完成。两者与页表大小无关，
+   等待时长受其影响。
+11. **汇总不是原子快照**
+   rollup 逐 VMA 累计，遇写者等待会放锁重取（task_mmu.c:1431-1497）；不同
+   VMA 的数字来自不同时刻，再叠加 mapcount 快照，PSS 只能当近似值。
+
+### 线程数的影响（tid 即线程；PSS 是 per-mm）
+
+先分清四个问题：
+
+| 问题 | 结论 |
+|---|---|
+| 单次走查量是否 × 线程数 | 否，走查对象是 mm，不是线程 |
+| 线程栈是否计入并被扫 | 是，约每线程 1 张 PTE 页（4KB），量级很小 |
+| 并发锁竞争是否随线程数上升 | 是，次线性；抬高延迟与抖动，但不乘 N |
+| 按 tid 逐个读是否 ×N | 是，N 次同一 mm 全走查，这是采集方式导致 |
+| 影响范围 | 共享 mm 下覆盖全部线程；进程模式只覆盖该 mm |
+
+- **单次读取不按线程数成比例放大**：`smaps_rollup_open` 经 `proc_mem_open` →
+  `mm_access` → `get_task_mm(task)` 取的是 `task->mm`（fs/proc/base.c:837-857、
+  kernel/fork.c:1369-1382）；线程由 `CLONE_VM` 创建，直接共享 `oldmm`
+  （kernel/fork.c:1582-1593，`mmget(oldmm)`，不走 `dup_mm`）。页表走查的对象是
+  这个 mm，不是线程。因此同一进程内任一线程（tid 即线程，`/proc/<tid>` 每个
+  线程一个目录项）的 `/proc/<tid>/smaps_rollup`
+  结果相同（PSS 没有"每线程份额"），读一次就覆盖全进程地址空间。
+- **会被放大的是"按 tid 逐个读"的采集方式**：N 个线程就是 N 次对同一 mm 的
+  完整走查（内核不去重），成本 ×N，且 N 个读者同时持 mmap_lock 读锁、争 PTE
+  页锁。按 tid 读不会得到额外信息，因为每个 tid 读到的是同一份 mm 数据。
+- **线程确实会增加被扫的页表，但量级有限**：每条用户栈是一个 VMA，只有已触达
+  栈页才分配 PTE 页；按每线程 1 张 PTE 页估，1000 线程约 +4MB 页表
+  （约 +1ms 走查）。决定主成本的是共享内存/大映射的页表，不是线程数。
+- **高并发线程抬高单次读取的延迟与抖动**：线程建退（栈的 mmap/munmap）是
+  mmap_lock 写者，与读取互斥；大量线程缺页会与走查争同一张 PTE 页锁。表现为
+  延迟上升与波动，不是与线程数成正比。
+- **进程模式与共享 mm 模式的差别在"要读几个 mm"**：进程模式每个后端一个 mm，
+  逐个采集后端就是逐 mm 走查；所有 worker 共享一个 mm 的模式下，一次读取覆盖
+  全部 worker，但单次走查覆盖的地址空间更大。
+- **PID/TID 关系**：进程号（PID/TGID）= 线程组 leader 的 TID；postmaster 是
+  leader，所以它的进程号就是 postmaster 线程号。worker 的 TID 不同、TGID 相同，
+  都在 `/proc/<pid>/task/<tid>` 下。线程模式下读任何一个 tid 的
+  `smaps_rollup` 都是同一个 mm、同一把 mmap_lock，**不存在"换一个线程规避"**。
+
+### 线程级归因与去重（PSS 不能按线程分摊）
+
+- PSS/RSS 的统计单位是 mm，内核不记录"这一页属于哪个线程"；同一进程内所有
+  线程（tid）的 `/proc/<tid>/smaps_rollup` 读到的都是同一份全进程数据。把 N 个
+  tid 的 PSS 相加，结果约等于 N × 进程 PSS，共享部分被重复计算 N 次。
+- 正确的去重口径：
+  1. 进程级读一次 `smaps_rollup`，共享内存、共享库、共享映射各计一次。
+  2. 跨进程共享页由 PSS 的 mapcount 摊分（task_mmu.c:976-988）；多个进程的
+     PSS 可以相加，同一进程多个线程的 PSS 不能相加。
+  3. 需要线程私有量时只取线程私有 VMA（用户栈）。内核没有 tid→栈 VMA 的
+     直接映射：`/proc/<tid>/stat` 的 startstack 是 `mm->start_stack`
+     （主线程栈，fs/proc/array.c:612），esp 除 core dump 外被清零
+     （array.c:493-506）；可用 `/proc/<tid>/syscall` 的 sp（仅线程处于系统
+     调用时可得，fs/proc/base.c:675-697）落在哪个 VMA 来近似定位，可靠做法是
+     进程内 `pthread_getattr_np`。
+  4. 堆页与共享内存没有可靠的线程归属：glibc arena/tcache 只是缓存归属，页面
+     可被其他线程复用；allocator 统计只能作参考。
+
+### 现场判据：PSS 读取与大页表实例的本地连接变慢同时出现
+
+现象：1.x GB 页表的环境读 VastBase 进程的 `smaps_rollup` 时，本地 psql
+连接慢/卡；perf 同时看到 `smaps_account` 热点与 `rwsem`/`mmap_lock` 等待。
+
+判定链（均有源码锚）：
+
+1. 读取方在 `show_smaps_rollup` 持 mmap_lock 读锁走页表（task_mmu.c:1416）；
+   1GB 页表约 1.34 亿个 PTE，`smaps_account` 是预期热点（task_mmu.c:916-989）。
+   本环境未启用 THP/hugetlb 时全部是 4K PTE，没有 pmd 级捷径：
+   1.x GB 页表 ≈ 30 万张 PTE 页、1.3~1.8 亿个 PTE 槽，`smaps_account`
+   对每个 present 4K 页调用一次，走查成本处于该模型的最高档。
+2. 连接路径的写者分两种模式：
+   - 进程模式：postmaster fork，`dup_mmap` 取 `mmap_write_lock_killable(oldmm)`
+     （mm/mmap.c:1739），与读锁互斥；写者在 `rwsem_down_write_slowpath` 等待。
+   - 线程模式：连接通常由既有 worker 线程处理，不经 `dup_mmap`；若线程池
+     扩容新建 worker，写者是 `pthread_create` 的栈 `mmap/mprotect`。会话
+     初始化还会走 `brk/mmap`。这些都要 `mmap_lock` 写锁；具体写者以 perf
+     调用链为准，不会出现 `dup_mmap`。
+3. 写者排队后，读侧在 VMA 间放锁重取也可能被写者挡住
+   （task_mmu.c:1435-1438），两侧都表现为 rwsem/mmap_lock 等待。
+4. 共享内存是单个巨大 VMA 时，读锁在整段走查期间不释放，写者要等满整个
+   走查时间；进程模式下随后还要付 `copy_page_range` 的 fork 税（mm/mmap.c:1840）。
+5. 进程模式下连接延迟 = 等读锁 + 拷贝页表两段；线程模式没有 `copy_page_range`
+   段，只有等读锁与其它 mmap 操作。
+
+卡点归属与误判边界：
+
+| 检查 | 判定 |
+|---|---|
+| 读侧 perf 见 `smaps_account` | 读侧在走页表，热点符合预期 |
+| 进程模式 postmaster 栈见 `dup_mmap` → rwsem 写等待 | 连接 fork 在等读锁 |
+| 线程模式 | 连接通常不经 `dup_mmap`，写者要从 `mmap/brk/mprotect/pthread_create` 路径找 |
+| 停掉读取后连接无变化 | 主导因素不是这把锁：可能是 CPU 占用、其他 rwsem 或 fork 税 |
+| perf 调用链没有 mmap_lock | `rwsem` 可能是其他锁，不能归因到 PSS 读取 |
+
+误判边界：
+
+- 进程模式读普通 backend 不影响 postmaster 的 fork；线程模式所有 tid 同一
+  mm，读哪个 tid 都影响全实例，不存在"换目标规避"。
+- 即使没有地址空间写者，`smaps_account` 长时间占 CPU 也会抬高连接延迟，
+  但不会表现为 rwsem 等待。
+- 线程模式连接慢的写者不一定是 mmap_lock；必须以 perf 调用链落到具体锁。
 
 ## Slab 增长与内核对象泄漏（dentry/inode，区别于 fd 泄漏）
 
@@ -380,6 +681,9 @@ VmallocUsed（数据已在采集包，渲染侧补齐即可）；②进程级 Vm
 | NUMA Local Ratio 低 | `cat /proc/<pid>/numa_maps`；`/sys/devices/system/node/node*/`（numactl 未装也可） | NUMA 节：local/(local+other)<90% 失衡，分"内存不足 vs 布局错配" |
 | /dev/shm 满（ORA-00845 类） | `df -h -t tmpfs`；`grep Shmem /proc/meminfo` | POSIX shm 吃该挂载 size；SysV 走内部实例、上限=kernel.shmall（本文件 tmpfs 节） |
 | 大页疑虑（SGA/共享内存） | `grep -i huge /proc/meminfo` | 显式大页看 HugePages_* 行（预留制）；THP 看 AnonHugePages——两套账别混（本文件大页节） |
+| 读 PSS 慢 / 监控自身 sys 高 | `cat /proc/<pid>/smaps_rollup`；对照 `grep -E 'VmPTE|VmRSS' /proc/<pid>/status` | 页表走查 O(PTE 页数)，持 mmap_lock 读锁（仅 VMA 间可让路；本文件 PSS 节） |
+| 大页表实例上 fork 停顿 | 核对是否有监控轮询 smaps_rollup/smem | 进程模式：读锁阻塞 `dup_mmap` 写锁；线程模式：阻塞 `mmap/brk/pthread_create`；单 VMA 内不让路（PSS 节 + cpu-sys-high fork 税） |
+| 线程多时 PSS 读数变慢 | 核对采集是否遍历 `/proc/<tid>/smaps_rollup`（tid 即线程） | PSS 是 per-mm：按 tid 读=N 次同一 mm 全走查（PSS 节线程小节） |
 
 ## 常见错误
 
@@ -396,6 +700,9 @@ VmallocUsed（数据已在采集包，渲染侧补齐即可）；②进程级 Vm
 | 把 AnonHugePages 当显式大页用量 | 那是 THP（透明合并）的账；显式大页在 HugePages_* 行 | 两套分开对账（meminfo.c:142-148 vs :173） |
 | nr_hugepages 运行时写入即足额 | 碎片化会分不满（set_max_huge_pages 逐页要连续物理页） | 核对回显值；关键机器 grub 启动预留 |
 | VastBase 侧找 huge_pages GUC | OG 的 GUC 叫 enable_huge_pages，huge_page_size 单位=BLCKSZ 块数 | sysv_shmem.cpp:82 实锚 |
+| 秒级轮询 smaps_rollup 看 PSS | 每次读都全页表走查并持 mmap_lock，GB 级页表=秒级持锁 | 常规监控读 status 计数；PSS 分钟级采样（本文件 PSS 节） |
+| 把 PSS 当精确账本 | mapcount 为无 folio 锁快照，数值会抖 | 看趋势与量级，不按单次差异判泄漏 |
+| 按线程读 PSS 再汇总 | 所有线程共享同一 mm，每个 tid 都会重走一遍页表，结果还相同 | 每个进程读一次；线程栈已包含在该 mm 中 |
 
 ## 版本注记
 
@@ -403,6 +710,17 @@ VmallocUsed（数据已在采集包，渲染侧补齐即可）；②进程级 Vm
   （4.5+）、get_scan_count 是旧模型、无 PSI 内存项（4.20+）、THP 有但
   defrag 行为老——水位线/kswapd/OOM 打分框架跨版本成立
 - oom_score_adj 自 2.6.36；memcg 独立 swappiness 需 memcg 开启
+- 2026-12-03 新增 PSS 节：7.1-rc4 源码精读；**3.10.108 源码核实无
+  smaps_rollup**（v3.10.108 task_mmu.c 全文 grep 为 0，PSS 计算在
+  :470-492，smaps 仅 m_start down_read mmap_sem），CentOS 7 环境只能读
+  smaps；smaps_account 在 4.14/4.19/5.10 源码中均存在（同名函数对照），
+  perf 命中该符号即可排除 3.10；开发机（kernel 6.6） 抽样仅用于代价数量级，不作精确基准
+- 2026-12-02 新增 tmpfs errno 判定节：**3.10.108 与 7.1-rc4 双内核实取
+  对账同构**（ENOSPC=size 配额/vm 记账两线+ENOMEM=页分配），OG 侧
+  pgstat.cpp 报文行号为 6.0.0 树；同日实判例回填（2026-11-29 客户 HIS：
+  2G tmpfs 用 76M 报 146 条 ENOSPC，监控 du + pglog 双证据定论为
+  overcommit 记账顶穿——初版把"默认 tmpfs 不走 vm 记账"写反，
+  当日复核纠正：普通 open() 文件就带 NORESERVE）
 
 ## 来源
 
@@ -411,6 +729,30 @@ VmallocUsed（数据已在采集包，渲染侧补齐即可）；②进程级 Vm
   fs/proc/meminfo.c:142-148,173（188 行验证）、mm/hugetlb.c:3746,4063,4533-4552
   （7324 行验证，v7.1-rc4 镜像）；VastBase 侧 enable_huge_pages/huge_page_size=
   sysv_shmem.cpp:82-118（openGauss 6.0.0 树）
+- PSS/smaps 补读（2026-12-03，v7.1-rc4 镜像 plain 抓取）：
+  fs/proc/task_mmu.c:71-82（VmPTE 计数器）、151-170（smaps 强制
+  mmap_lock）、275-341（m_start/m_stop）、841-989（PSS 定点与摊分）、
+  992-1133（pte_hole/swap/PTE 记账）、1240-1324（THP/hugetlb 与
+  smap_gather_stats）、1397-1517（rollup 主循环与让路）、1532-1559
+  （打开与权限）；mm/pagewalk.c:96-183（PMD 层；smaps 未注册 pte_entry，
+  不走 :61-94 的通用 PTE 走查）、437-465,474-531,746-764（walk_lock
+  断言与主循环）；mm/shmem.c:997-1021,
+  1030-1053（shmem_partial_swap_usage / shmem_swap_usage）；
+  mm/swapfile.c:1929-1949（swp_swapcount）；线程共享 mm 与 exec 等待：
+  fs/proc/base.c:837-857（proc_mem_open）、kernel/fork.c:1369-1382
+  （get_task_mm）、1401（mm_access 取 exec_update_lock）、1582-1593
+  （CLONE_VM 共享 oldmm）、fs/exec.c:834-850,1283-1285
+  （exec_mmap 持写锁）；线程级归因：fs/proc/array.c:493-506,612
+  （startstack 为 mm 级、esp 仅 core dump 可读）、fs/proc/base.c:675-697
+  （/proc/<tid>/syscall 的 sp）；连接 fork 与读锁互斥：mm/mmap.c:1739
+  （dup_mmap 取 mmap_write_lock）、:1840（copy_page_range）、
+  include/linux/mmap_lock.h:11-18（mmap_lock 由 rwsem 实现）
+- 3.10 对照（2026-12-03，v3.10.108 stable 树）：
+  fs/proc/task_mmu.c 无 smaps_rollup（grep 计数 0），PSS 计算 :470-492，
+  smaps 锁点 :176；存于 `version-variants/task_mmu_v3.10.c`
+- PSS 代价量级抽样（2026-12-03，开发机 WSL2（kernel 6.6））：
+  匿名映射每 2MB 触 1 页，16GB/VmPTE 32.9MB→8.2ms、64GB/VmPTE
+  131MB→约 30ms（5 次读均值）；仅量级参照
 - 二次补读（2026-11-23，tmpfs 多实例）：mm/shmem.c:46,147-149,164,5436 +
   shmem_fill_super（SB_KERNMOUNT 分支与 "per tmpfs instance / internal
   instance is left unlimited" 注释，6019 行验证）、ipc/shm.c:113,721-722
