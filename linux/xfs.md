@@ -65,6 +65,42 @@ xfs_db -c "freesp -d" /dev/sdX          # 空闲空间分布
 xfs_io -r -c 'fiemap' <datafile>        # 文件物理布局（BLOCK-RANGE=sector!）
 ```
 
+## 挂载选项语义（源码定论）
+
+调优建议里最常见的错：让用户 `mount -o remount,<选项>` 去改一个只能初始挂载
+设定的选项——**命令返回成功，但什么都没改**，用户以为已经调好了。
+
+| 选项 | remount 的行为 | 依据 |
+|---|---|---|
+| `logbufs` `logbsize` `allocsize` `sunit` `swidth` `largeio/nolargeio` | **返回 0，静默不生效**（日志缓冲区与对齐参数在初始挂载时已定） | `fs/xfs/xfs_super.c`：3.10 `xfs_fs_remount()` 的 switch 只处理 barrier/inode64/inode32，其余落入 `#if 0` 分支；7.1 `xfs_fs_reconfigure()` 不把这些值拷回活的 mount。两处注释原话 *"we return success for every remount request, and silently ignore all options that we can't actually change"* |
+| `inode64` / `inode32` | 内核生效，**但 `mount -o remount,inode64 <挂载点>` 可能不生效**：mount(8) 会把 /proc/mounts 里已有的选项（含 inode32）一并回送，旧的赢 | 写成 `mount -t xfs -o remount,inode64 <设备> <挂载点>`（给出设备和类型）。实测于 util-linux 2.23.2；更新版本未测 |
+
+**单位与默认值**（`xfs_super.c` `suffix_kstrtoint()`、`xfs_log.c`）：
+
+- `logbsize` 裸值是**字节**，带 `k/K/m/M/g/G` 后缀才移位；`/proc/mounts` 恒显示
+  `logbsize=<n>k`（`xfs_fs_show_options()`）。例：`mount -o logbsize=65536` 显示为
+  `logbsize=64k`。
+- 默认 `logbsize=32k`（`XLOG_BIG_RECORD_BSIZE`；version 2 log 取
+  `max(32k, log stripe unit)`，见 `xfs_finish_flags()`）、`logbufs=8`
+  （`XLOG_MAX_ICLOGS`，无条件）。合法 `logbsize`：16k/32k，version 2 log 另有
+  64k/128k/256k，且须是 log stripe unit 的整数倍。
+- **文档不完全可信**：3.10 的 `Documentation/filesystems/xfs.txt` 仍写"按块大小定
+  logbufs、按内存大小定 logbsize"，与同版本代码不符——以代码为准。
+- 默认挂载是否列出这些选项随内核而异：3.10 默认挂载不列 `logbsize/logbufs`
+  （mount 结构里保持 -1）；7.1 的 `xlog_get_iclog_buffer_size()` 把默认值写回
+  mount 结构，默认挂载列 `logbufs=8,logbsize=32k`。读 `/proc/mounts` 判断"是否
+  显式设置过"时必须知道这一点。
+- `swidth` 不是 `sunit` 的整数倍 → 挂载直接失败（`EINVAL`，内核日志
+  `stripe width (N) must be a multiple of the stripe unit (M)`），已挂载的文件
+  系统上不会出现这种错配。
+- `largeio` 只改 `stat(2)` 的 `st_blksize`（返回 stripe width 或 allocsize，而非
+  页大小），**不改 XFS 的分配**；`allocsize` 设定缓冲写的 EOF 预分配大小，给固定
+  值会关闭动态默认行为（`Documentation/admin-guide/xfs.rst`）。
+
+**实验坑**：同一块设备第二次 `mount` 会复用已有超级块，后给的选项被静默丢弃——
+验证挂载选项必须"挂载→看→卸载"逐例做；排查 remount 语义时用裸 `mount(2)`
+（如 python ctypes）排除 mount(8) 拼选项的干扰。
+
 ## 常见错误
 
 | 错误 | 为什么错 | 纠正 |
@@ -79,11 +115,16 @@ xfs_io -r -c 'fiemap' <datafile>        # 文件物理布局（BLOCK-RANGE=secto
 
 V4/V5（CRC）两代并存，判读先看 `sb_versionnum`/magic 分支；源码基线 linux fs/xfs
 + xfsprogs（本机 /home/xiang/xfsprogs-dev/）；VastBase 侧页格式见 parse-page-tuple。
+挂载选项一节：3.10.0-1160.el7 与 7.1-rc4 两代 `fs/xfs/xfs_super.c`/`xfs_log.c`
+逐项比对（结论一致），实测在 3.10 内核的 loop XFS 上；util-linux 2.23.2。
 
 ## 来源
 
 - vbdul 战役（2026-05~10）：XFS 恢复全链设计与真机验证（真机 rm 目录闭环
   2026-09-30、FSBNO 编码修复、btree ptr 偏移修复 真机实测、inode 三阶段语义
   2026-05-23 验证）；细节存 memory `xfs_*` 系列
+- XFS 挂载选项语义（2026-12-11）：内核 3.10.0-1160.el7 与 7.1-rc4 的
+  `fs/xfs/xfs_super.c`、`xfs_log.c`、`libxfs/xfs_log_format.h` 源码比对 + loop XFS
+  实测（iodiag 挂载规则对账时得出）
 - skill `xfs-recovery`（结构体逐字段 + 恢复五级算法全量，源码行号引用）
 - 内核 fs/xfs/libxfs/xfs_format.h、xfs_alloc.c；xfsprogs db/freesp.c

@@ -162,7 +162,7 @@ vastbase/
 | Linux IO 存储层（回写四闸门/块层/iostat 口径） | `linux/io-storage.md` | iostat %util 陷阱、vm.dirty_* 与库刷脏互踩、fsync 设备侧对账 |
 | ★fio 压测设计与结果判读 | `linux/fio.md` | IO 路径缓存链（页缓存/RAID 卡读·写缓存/盘内 DRAM/SLC cache/二级 SSD tier）→ size≥10× 最大缓存；precondition+ramp 稳态三件；极限判定（阶梯加压+Little's law 对账）；假高指纹表；aggrios 拓扑反推；写测试隔离红线（2026-11-25 实测 fio-3.7 判例） |
 | ★Linux 页缓存核心机制（address_space→XArray→folio→LRU，源码级） | `linux/page-cache.md` | 页缓存怎么组织/查找/驱逐/回写；a_ops（direct_IO 旁路入口）；XArray 三标记；LRU 五链与 swappiness 作用点；truncate 回写风暴；errseq |
-| XFS 机制与删除恢复判读 | `linux/xfs.md` | AG/SB·AGF·AGI·AGFL/双空闲 btree/大端；FSBNO=agblklog 位域编码陷阱；删除三阶段（BMX 残留=恢复窗口）；五级恢复路径与实测状态；xfs_db/fiemap 单位陷阱 |
+| XFS 机制与删除恢复判读 | `linux/xfs.md` | AG/SB·AGF·AGI·AGFL/双空闲 btree/大端；FSBNO=agblklog 位域编码陷阱；删除三阶段（BMX 残留=恢复窗口）；五级恢复路径与实测状态；xfs_db/fiemap 单位陷阱；★挂载选项语义（logbsize 裸值=字节、默认 32k/8、`remount` 改 logbufs/logbsize/allocsize/sunit/swidth/largeio **返回成功但不生效**、inode64 remount 须带设备） |
 | ext4 机制与删除恢复判读 | `linux/ext4.md` | 组结构/位图/INODE_UNINIT 占位组；★删除即清 extent（与 XFS 相反）→恢复正道=free 块内容扫描（300 行端到端实测）；JBD2 双层字节序与 tag 解析；odd-align/同设备输出铁律 |
 | ★Linux cgroup 层（cpu.max/cpuset/pids/memory/io 控制器，源码级） | `linux/cgroup.md` | CPU 配额真咬（nr_throttled Δ）/ throttled_usec 本组vs子孙陷阱 / memory.high 罚睡 vs max OOM / pids 撞限 fork EAGAIN / io.max 与 wbt 两层次序 / K8S 嵌套子配额 min 继承 |
 | Linux 网络层（收包路径/两级连接队列/假死连接） | `linux/network.md` | 连接拒绝/慢、ListenOverflows、TIME_WAIT、假死持锁会话、CLOSE_WAIT 堆积（=忙/卡会话，无 sysctl 可清）；★网络恢复后连接不恢复/秒级几十条 RST 风暴（三层钟/内核反射 RST/恢复后三黑洞判据） |
