@@ -179,7 +179,7 @@ standbyXmin 追 `latestRemovedXid`，且事务 lane 已越过该记录时会直�
 "等 Xv 的 COMMIT 应用完"，两者不能混为一谈。
 
 ★**为什么"有查询"是决定性的（顺序已核）**：页面 worker 回放 heap2 clean/freeze 时调
-`ResolveRecoveryConflictWithSnapshot()`（`standby.cpp:279`，reo 调用点 `heapam.cpp:~8785`），
+`ResolveRecoveryConflictWithSnapshot()`（`standby.cpp:279`；heap2 侧五处调用：`heapam.cpp:8785/8828/8877/8911/8958`，分别属 heap_xlog_cleanup_info / clean / freeze / invalid / visible 的 redo），
 它**先** `GetConflictingVirtualXIDs()` —— 内部末尾 `UpdateCleanUpInfo(limitXmin, lsn)`
 （`procarray.cpp:3200` → `:3080`）把两个变量抬到这条记录 —— **然后才**
 `ResolveRecoveryConflictWithVirtualXIDs(..., PROCSIG_RECOVERY_CONFLICT_SNAPSHOT, ...)`
