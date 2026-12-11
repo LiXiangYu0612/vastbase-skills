@@ -63,6 +63,57 @@ ParseRedoRecord（按页粒度拆分）→ PageRedoManager（哈希表按页组�
 recovery_parse_workers（1~16 默认 1）、recovery_redo_workers（每解析线程的
 回放 worker，1~8 默认 1）、recovery_parallelism（实际回放线程数查询口）。
 
+**rmid 分流：事务 lane 与页面 lane（源码定论，2026-12-11）**
+
+分发是先按 **rmid 查表**、再由表项决定走哪条 lane 的（不是先看有没有块引用）：
+
+| 环节 | 锚点 |
+|---|---|
+| 分流表：每资源管理器一项 `{dispatch函数, info 合法区间, rmid, mininfo, maxinfo}` | `parallel_recovery/dispatcher.cpp:177`、`extreme_rto/dispatcher.cpp:182` |
+| 查表点：`rmid = XLogRecGetRmid(record)` → `g_dispatchTable[rmid].rm_dispatch(...)` | `parallel_recovery/dispatcher.cpp:639-653` |
+| 事务 lane 入队：`DispatchTxnRecord` → `AddTxnRedoItem(g_dispatcher->txnWorker, …)`（单线程，按 WAL 序） | `dispatcher.cpp:740-751`，线程创建 `:334` |
+| 事务 lane 实际回放：`ApplyRedoRecord` → `RmgrTable[XLogRecGetRmid(record)].rm_redo(record)` | `txn_redo.cpp:152/209/248` → `multi_redo_api.cpp:396`（rm_redo 调用在 :406） |
+| 页面 lane 选 worker：按 **BufferTag(spc/db/rel/fork/block) 哈希**，与 rmid 无关 | `GetWorkerIds dispatcher.cpp:1438`、`GetWorkerId :1472` |
+
+- **走事务 lane 的 rmid**：RM_XACT_ID(:873)、RM_CLOG_ID(:1167，*CLOG_ZEROPAGE 例外→广播*)、
+  RM_MULTIXACT_ID、RM_RELMAP_ID(:865)、RM_STANDBY_ID、RM_SLOT_ID、RM_BARRIER_ID、
+  RM_HEAP3_ID 的非页变体(:794)、RM_XLOG_ID 的非检查点变体、以及未识别 rmid 的兜底
+  DispatchDefaultRecord(:807)。
+- **走页面 lane 的 rmid**：RM_HEAP/RM_HEAP2/RM_BTREE/HASH/GIN/GIST/SPGIST/SEQ/SMGR、
+  USTORE 族等；页面 lane 内部**不再按 rmid 分池**——所有页面类 rmid 共用 N 个
+  PageRedoWorker，只按页哈希。
+- **两 lane 的交汇点（判读时容易看错的地方）**：
+  1. 会删数据文件的事务（`XactWillRemoveRelFiles`）→ `DispatchSyncTxnRecord(..., ALL_WORKER)`：
+     先让全部 PageRedoWorker 伪造无效页，再由事务线程执行（:873-889）；
+  2. 库/表空间 DROP → 广播给全部页面 worker，同时给事务线程塞一条 LSN 标记（:996-1004 附近）；
+  3. `enable_batch_dispatch` 开时，事务记录另给每个页面 worker 发 LSN 标记（:741-747），
+     让页面 worker 的回放 LSN 越过该事务记录；
+  4. 页面 worker 里 rmid 只用于语义特判，例如 RM_HEAP2 + XLOG_HEAP2_CLEAN 要等
+     standby 快照有效（`page_redo.cpp:565-575`）。
+- **极致 RTO 同构**：同一张分流表（`extreme_rto/dispatcher.cpp:182`），事务 lane →
+  `DispatchTxnRecord` → `AddTxnRedoItem(trxnLine.managerThd)`（`:969-972`），
+  TxnRedoWorker 跑在分发线程里（`extreme_rto/txn_redo.cpp:17-19`）；页面 lane 先由
+  解析线程按页拆再入各 page line。
+- ★**事务 lane 的反向闸（回答"事务信息会不会先于页面变更回放"）**：不会。
+  事务线程应用每条记录前要求 `record->EndRecPtr <= curRead`，而 `curRead` 取所有
+  非空闲 PageRedoWorker 的"正在回放"位置的**最小值**（`txn_redo.cpp:296-302` 的
+  "Make sure we can replay this record" + `GetReplayingRecPtrFromWorkers
+  dispatcher.cpp:1957`；单 worker 的 `GetReplyingRecPtr page_redo.cpp:1033` 取
+  `max(已完成末LSN, 当前记录起点LSN)`）。语义是：**该事务记录之前的全部页面记录都已
+  在各 worker 上排到/做完**，提交/回滚才被应用。恢复末尾/立即检查点的 forceAll 分支
+  则自旋等 worker 追到 dispatchEnd（`txn_redo.cpp:278-295`）。
+- 反向不设闸：**页面 lane 可以先于事务 lane 前进**（同一事务的页面变更先落，提交后落）。
+  对**普通 DML** 这是设计允许的——页面回放是物理回放、不判可见性，未提交数据的可见性由
+  读取时的 xid→clog/CSN 判定；对读端公布的 replay LSN 也取页面 worker 的**最小值**
+  （`GetReplayedRecPtrFromWorkers dispatcher.cpp:1973`，且被 dispatchEnd 夹住）。
+  ★**例外（2026-12-11 依《主备hot standby特性思考》更正）**：对 **VACUUM/FREEZE 这类清理
+  记录**，"页面先行"不安全——并行回放**无法保证 VACUUM XLog 在 Xv 的 COMMIT XLog 之后回放**，
+  而回放期冲突判定依赖"能看见死元组的事务都已回放完成"。所以只对普通 DML 成立，
+  不可推广到清理类记录（详见 `../internals/recovery-conflict.md` 的并行回放节）。
+- **判读价值**：事务 lane 恒为单线程 ⇒ 大事务/提交密集形态下备库回放吞吐不随
+  recovery_max_workers 线性扩展；页面 lane 才是并行度的来源。见到"加 worker 不见快"
+  先看该窗口 WAL 是否以 rmgr=XACT/CLOG 为主。
+
 ## AWR 判读映射
 
 | 现象 | 机制解释 |
@@ -85,6 +136,7 @@ recovery_parse_workers（1~16 默认 1）、recovery_redo_workers（每解析线
 - 基线 openGauss 6.0.0（G100 V3 Build 8）；rm_redo 分派锚点（xlog.cpp RmgrTable）
 - 源码精读（2026-10-25）：standby.cpp:147-245（指数退避+超时 cancel）、
   ResolveRecoveryConflictWithSnapshot :279；回放主循环 StartupXLOG :9250〔锚点〕
+- rmid 分流表与两 lane 锚点（2026-12-11 精读 openGauss 6.0.0：parallel_recovery/dispatcher.cpp:177/639/740、txn_redo.cpp、multi_redo_api.cpp:396、page_redo.cpp:569；extreme_rto 同构）
 - 并行回放/极致 RTO（2026-11-04 入库）：内部文档《XS-DB-79 数据恢复过程》
   （依赖性分析/sharewithtrxn）+《第9课：高可用原理（一）》（极致 RTO 管线与
   参数约束）；源码核实 redo_item.h:42-43、DispatchRedoRecord xlog.cpp:10547
