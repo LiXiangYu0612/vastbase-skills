@@ -37,6 +37,9 @@
    `cm_ctl pause` → 各存活节点 `pg_controldata | grep "Latest checkpoint
    location"` 取最大者起主（备则 failover，否则 restart -M primary）→ 手动
    挂 VIP → unpause
+   ※ "主挂了没选出主、全是备库"不只有多数派一种：备机状态不合格、**dummy 状态非
+   Normal**、延迟未到、cm_server 自身为备都会拦住 failover——逐闸的源码条件与
+   cm_server 日志关键字见 `failover.md`"不选主的闸门"（开源 CM 源码实锚）
 6. **集群塌缩单节点长期运行**（机房改造等）→ cm_ctl stop → 全节点注释
    om_monitor crontab + kill om_monitor → 主节点注释 replconninfo →
    `vb_ctl start -D $PGDATA -M primary` 单机模式 → 挂 VIP。回集群反向操作
